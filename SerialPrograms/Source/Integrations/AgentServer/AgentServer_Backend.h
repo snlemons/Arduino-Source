@@ -36,11 +36,15 @@
 #include <string>
 #include <vector>
 #include "Common/Cpp/Time.h"
+#include "Common/Cpp/Json/JsonValue.h"
 #include "CommonFramework/Globals.h"
 #include "Integrations/ProgramTrackerInterfaces.h"
 #include "AgentServer_StateChangeSignal.h"
 
 namespace PokemonAutomation{
+
+class JsonObject;
+
 namespace AgentServer{
 
 
@@ -49,9 +53,6 @@ class AgentToolError : public std::runtime_error{
 public:
     using std::runtime_error::runtime_error;
 };
-
-//  The error when a tool needs an open program and none is open.
-inline const std::string NO_OPEN_PROGRAM_ERROR = "no program is open; open one with open_program";
 
 //  The error when the program a tool checked is no longer the open one.
 inline const std::string PROGRAM_CHANGED_ERROR =
@@ -79,6 +80,26 @@ struct AgentProgramStatus{
     //  is opened, or this one is opened again.
     uint64_t program_id;
 };
+
+
+//  The open program's options.
+struct AgentProgramOptions{
+    std::string identifier;
+    JsonValue options;          //  an object keyed by option name, as the program's settings save it
+};
+
+//  The AgentToolError for set_options() rejecting options, one line per
+//  rejected option.
+inline AgentToolError rejected_options_error(const std::vector<std::string>& errors){
+    if (errors.size() == 1){
+        return AgentToolError("set_options changed nothing: " + errors[0]);
+    }
+    std::string message = "set_options changed nothing (" + std::to_string(errors.size()) + " problems):";
+    for (const std::string& error : errors){
+        message += "\n- " + error;
+    }
+    return AgentToolError(message);
+}
 
 
 class AgentBackend{
@@ -111,6 +132,23 @@ public:
     //  Notified whenever a program's state changes. That may be another
     //  program than the open one (e.g. while one panel replaces another).
     virtual StateChangeSignal& program_state_changes() = 0;
+
+    //  The open program's options, in the form its settings save them
+    //  (TrackableProgram::current_options()): not its console setup. Throws
+    //  AgentToolError (NO_OPEN_PROGRAM_ERROR) if no program is open.
+    virtual AgentProgramOptions get_options() const = 0;
+
+    //  Changes the open program's options named in "changes" (some of
+    //  get_options()'s keys), all or nothing, as apply_option_changes() does
+    //  (Common/Cpp/Options/ConfigOptionChanges.h) with the program's own
+    //  validity check. Returns the program and its options right after the
+    //  change. Throws AgentToolError, and nothing changes, if any option is
+    //  rejected (rejected_options_error(), one line per option), or if
+    //  nothing was tried: no program is open (NO_OPEN_PROGRAM_ERROR), it is
+    //  running or stopping (program_busy_error()), SerialPrograms is in a
+    //  nested event loop (NESTED_EVENT_LOOP_ERROR), or the change couldn't
+    //  be made in time.
+    virtual AgentProgramOptions set_options(const JsonObject& changes) = 0;
 };
 
 

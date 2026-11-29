@@ -8,6 +8,9 @@
 #include <chrono>
 #include <format>
 #include <map>
+#include "Common/Cpp/Json/JsonObject.h"
+#include "Common/Cpp/Json/JsonTools.h"
+#include "Integrations/ProgramTrackerInterfaces.h"
 #include "AgentServer_Backend.h"
 #include "AgentServer_Tools.h"
 
@@ -231,6 +234,31 @@ McpToolResult tool_wait_for_program(AgentBackend& backend, const json& arguments
 }
 
 
+McpToolResult tool_get_options(AgentBackend& backend, const json&){
+    AgentProgramOptions options = backend.get_options();
+    return McpToolResult::json_object({
+        {"identifier", options.identifier},
+        {"options", to_nlohmann(options.options)},
+    });
+}
+
+McpToolResult tool_set_options(AgentBackend& backend, const json& arguments){
+    const json& changes = arguments["options"];
+    AgentProgramOptions now = backend.set_options(from_nlohmann(changes).to_object_throw());
+
+    //  The named options as they are now.
+    json all = to_nlohmann(now.options);
+    json changed = json::object();
+    for (auto iter = changes.begin(); iter != changes.end(); ++iter){
+        changed[iter.key()] = all[iter.key()];
+    }
+    return McpToolResult::json_object({
+        {"identifier", now.identifier},
+        {"options", std::move(changed)},
+    });
+}
+
+
 const std::map<std::string, ToolFunction>& tool_table(){
     static const std::map<std::string, ToolFunction> table{
         {"list_programs", tool_list_programs},
@@ -239,6 +267,8 @@ const std::map<std::string, ToolFunction>& tool_table(){
         {"start_program", tool_start_program},
         {"stop_program", tool_stop_program},
         {"wait_for_program", tool_wait_for_program},
+        {"get_options", tool_get_options},
+        {"set_options", tool_set_options},
     };
     return table;
 }

@@ -23,6 +23,10 @@ namespace{
 //  box the user has open.
 const std::chrono::seconds OPEN_PROGRAM_TIMEOUT(30);
 
+//  How long get_options and set_options wait for the GUI thread to read or
+//  change the options, which takes milliseconds, for the same reason.
+const std::chrono::seconds OPTIONS_TIMEOUT(30);
+
 //  "---- Shiny Hunting ----" -> "Shiny Hunting"
 std::string heading_text(const std::string& display_name){
     size_t start = display_name.find_first_not_of("- ");
@@ -60,20 +64,7 @@ std::vector<AgentProgramInfo> read_program_lists(){
 
 //  The tracked program that is open, with its tracker id, or nothing.
 std::optional<std::pair<uint64_t, ProgramTrackingState>> open_tracked_program(){
-    //  The main window has one panel open, so normally one program is
-    //  tracked. While a panel replaces another, both are: the new panel's
-    //  program is made, and so tracked, before the old panel is closed
-    //  (PanelListWidget::handle_panel_clicked(), then MainWindow::load_panel()).
-    //  The tracker's ids only rise, so the highest id is the program that is
-    //  open or about to be. Programs still being built or already being
-    //  destroyed aren't controllable, and don't count.
-    std::map<uint64_t, ProgramTrackingState> programs = ProgramTracker::instance().all_programs();
-    for (auto iter = programs.rbegin(); iter != programs.rend(); ++iter){
-        if (iter->second.controllable){
-            return *iter;
-        }
-    }
-    return std::nullopt;
+    return ProgramTracker::instance().open_program_state();
 }
 
 //  ProgramTracker::start_program() or stop_program() on "program_id", if it
@@ -149,6 +140,32 @@ StateChangeSignal& ProgramBackend::program_state_changes(){
 }
 void ProgramBackend::on_program_state_changed(){
     m_state_changes.notify();
+}
+
+AgentProgramOptions ProgramBackend::get_options() const{
+    AgentProgramOptions ret;
+    std::string error = ProgramTracker::instance().get_options(ret.identifier, ret.options, OPTIONS_TIMEOUT);
+    if (!error.empty()){
+        throw AgentToolError(error);
+    }
+    return ret;
+}
+
+AgentProgramOptions ProgramBackend::set_options(const JsonObject& changes){
+    AgentProgramOptions ret;
+    std::vector<std::string> errors;
+    std::string error = ProgramTracker::instance().set_options(
+        changes, errors,
+        ret.identifier, ret.options,
+        OPTIONS_TIMEOUT
+    );
+    if (!error.empty()){
+        throw AgentToolError(error);
+    }
+    if (!errors.empty()){
+        throw rejected_options_error(errors);
+    }
+    return ret;
 }
 
 

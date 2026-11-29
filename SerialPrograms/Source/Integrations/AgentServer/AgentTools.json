@@ -18,7 +18,8 @@
         "- `open_program` opens one in SerialPrograms, as if the user had picked it, and `program_status` shows the open program's state and stats. Only one program is open at a time, and another can't be opened while it runs.",
         "- Never release, trade or delete Pokemon, and never save over anything, except as part of a program's own documented behavior.",
         "- Every tool call is shown to the user in SerialPrograms and written to its log.",
-        "- `start_program` and `stop_program` start and stop the open program, as its Start/Stop button does. Programs such as shiny hunts can run for hours, so check on one with `wait_for_program` from time to time (it returns when the state changes, or after at most 240 s) instead of keeping one call open. Once a program has stopped, `last_stop` says why: `finished` (it ended by itself, e.g. Bench Sit stopping on a shiny), `stopped` (a stop request, or its panel closing) or `error` (with the error message)."
+        "- `start_program` and `stop_program` start and stop the open program, as its Start/Stop button does. Programs such as shiny hunts can run for hours, so check on one with `wait_for_program` from time to time (it returns when the state changes, or after at most 240 s) instead of keeping one call open. Once a program has stopped, `last_stop` says why: `finished` (it ended by itself, e.g. Bench Sit stopping on a shiny), `stopped` (a stop request, or its panel closing) or `error` (with the error message).",
+        "- `get_options` shows the open program's options, and `set_options` changes some of them by name. Check them before starting a program. They can't be changed while it runs."
     ],
     "definitions": {},
     "tools": [
@@ -69,6 +70,25 @@
                     "timeout_s": {"type": "number", "minimum": 0, "description": "The longest to wait, in seconds (at most 240; larger values are clamped)."}
                 },
                 "required": ["timeout_s"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "get_options",
+            "hosts": ["app"],
+            "description": "The open program's options, exactly as SerialPrograms saves them in its settings: {\"identifier\": the program, \"options\": an object keyed by option name}. Each value is the option's saved form, e.g. a number, true/false, a choice's slug (\"forward\"), a duration (\"2000 ms\"), or, for a group of options, an object of its own options (a group that can be switched off has \"Enabled\"). The console setup (controller, capture card) is not included and can't be changed. The output can be long for programs with tables. An error if no program is open, and while a modal dialog box or other nested event loop is open in SerialPrograms (ask the user to close it, then try again).",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+        },
+        {
+            "name": "set_options",
+            "hosts": ["app"],
+            "description": "Change some of the open program's options by name, through their saved form (the same form get_options shows). The program's panel shows the new values at once, and they are saved with the program's settings when the user's edits are. Every saved option can be set this way, including ones the panel hides or shows as read-only, so only change options whose meaning you know. Pass only the options to change, keyed and formatted as get_options shows them (get_options' output, passed back unchanged, changes nothing). For a group, pass an object with only the group's options to change; any other value replaces the option's value. All or nothing: if any name is unknown or any value is rejected (wrong type, out of range, not one of its choices), nothing changes and the error lists one problem per option; if the changes would make the program's settings invalid, the error says why and names the changed options. Refused while the program is running or stopping, and while a modal dialog box or other nested event loop is open in SerialPrograms (ask the user to close it, then try again). Returns {\"identifier\", \"options\"}: the program and the changed options as they now are.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "options": {"type": "object", "description": "The options to change: some of the keys of get_options' \"options\", with new values in the same form, e.g. {\"PERIODIC_SAVE\": 50, \"DAY_NIGHT_FILTER\": {\"Enabled\": true}}."}
+                },
+                "required": ["options"],
                 "additionalProperties": false
             }
         }

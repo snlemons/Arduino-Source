@@ -52,6 +52,17 @@ public:
 
     std::map<uint64_t, ProgramTrackingState> all_programs();
 
+    //  The open program, with its tracker id: the newest tracked program that
+    //  is controllable (see set_controllable()). The main window has one
+    //  panel open, so normally one program is tracked. While a panel replaces
+    //  another, both are: the new panel's program is made, and so tracked,
+    //  before the old panel is closed (PanelListWidget::handle_panel_clicked(),
+    //  then MainWindow::load_panel()). The tracker's ids only rise, so the
+    //  highest id is the program that is open or about to be. Programs still
+    //  being built or already being destroyed aren't controllable, and don't
+    //  count. Nothing if no program is open.
+    std::optional<std::pair<uint64_t, ProgramTrackingState>> open_program_state();
+
     std::string grab_screenshot     (uint64_t console_id, std::shared_ptr<const ImageRGB32>& image);
     std::string reset_camera        (uint64_t console_id);
     std::string reset_controller    (uint64_t console_id, uint64_t controller_index);
@@ -77,6 +88,31 @@ public:
     //  ends early, with an error, if the program list goes away (the app is
     //  closing).
     std::string open_program(const std::string& identifier, std::chrono::milliseconds timeout);
+
+    //  The open program's identifier and options (TrackableProgram::current_options()),
+    //  read on the GUI thread, where the program can't be closed meanwhile.
+    //  Waits up to "timeout" for it. Returns "" on success, otherwise an error
+    //  (e.g. NO_OPEN_PROGRAM_ERROR). Call from any thread except the GUI
+    //  thread, as open_program().
+    std::string get_options(std::string& identifier, JsonValue& options, std::chrono::milliseconds timeout);
+
+    //  Changes the open program's options named in "changes", all or nothing
+    //  (TrackableProgram::set_options()), on the GUI thread, as the user
+    //  editing them would, and waits up to "timeout" for it. Returns "" if
+    //  the changes were tried: then "errors" has one error per rejected
+    //  option, and is empty if every change was made; then "identifier" and
+    //  "options" are the program's, as get_options() gives them, read right
+    //  after the change. Otherwise returns why nothing changed: no program
+    //  is open, it is running or stopping, the GUI thread is in a nested
+    //  event loop (NESTED_EVENT_LOOP_ERROR), or it didn't get to it in time.
+    //
+    //  Call from any thread except the GUI thread, as open_program().
+    std::string set_options(
+        const JsonObject& changes,
+        std::vector<std::string>& errors,
+        std::string& identifier, JsonValue& options,
+        std::chrono::milliseconds timeout
+    );
 
 
 public:
@@ -145,17 +181,61 @@ private:
 
 
 private:
-    struct OpenRequest;
+    struct GuiTask;
+
+    //  What run_on_gui_thread()'s errors say about a request.
+    struct GuiTaskText{
+        std::string function;   //  e.g. "open_program", for "open_program() can't be called on the GUI thread"
+        std::string cant;       //  e.g. "programs can't be opened", for "... now: the program list isn't shown"
+        std::string not_done;   //  e.g. "program 'X' was not opened"
+        std::string doing;      //  e.g. "opening program 'X'"
+        std::string check;      //  what to do if it didn't finish, e.g. "check with program_status whether it opened"
+    };
+
+    //  Posts "task" to the GUI thread through the program list and waits up
+    //  to "timeout" for it. Returns the task's result, or why it didn't run
+    //  or finish, worded with "text". "precheck", if not empty, runs first,
+    //  under m_lock; an error from it is returned without posting.
+    //
+    //  The task runs without m_lock. It may outlive this call (if it doesn't
+    //  finish in time), so it must not capture the caller's locals by
+    //  reference.
+    std::string run_on_gui_thread(
+        const GuiTaskText& text,
+        const std::function<std::string()>& precheck,
+        std::function<std::string(TrackableProgramList& program_list)> task,
+        std::chrono::milliseconds timeout
+    );
 
     //  open_program() without the logging.
     std::string wait_for_open_program(const std::string& identifier, std::chrono::milliseconds timeout);
 
-    //  GUI thread: runs an open_program() request.
-    void run_open_request(OpenRequest& request, const std::string& identifier);
-
     //  Under m_lock. The program_busy_error() of the first running or
     //  stopping program, or "" if there is none.
     std::string first_program_busy_error();
+
+    struct OptionsResult;
+
+    //  GUI thread, without m_lock. Finds the open program (as
+    //  open_program_state() does), runs "change" on it (if not empty), and,
+    //  unless that returns an error or puts errors in "result", reads the
+    //  program's identifier and options into "result". Returns "not_done" +
+    //  NESTED_EVENT_LOOP_ERROR inside a nested event loop, and
+    //  NO_OPEN_PROGRAM_ERROR if no program is open.
+    std::string with_open_program_options(
+        TrackableProgramList& program_list,
+        const std::string& not_done,
+        OptionsResult& result,
+        const std::function<std::string(TrackableProgram& program)>& change
+    );
+
+    //  set_options() without the logging.
+    std::string wait_for_set_options(
+        const JsonObject& changes,
+        std::vector<std::string>& errors,
+        std::string& identifier, JsonValue& options,
+        std::chrono::milliseconds timeout
+    );
 
 
 private:
@@ -169,6 +249,11 @@ private:
     );
 
     struct ProgramData;
+    static ProgramTrackingState tracking_state(const ProgramData& data);
+
+    //  Under m_lock. open_program_state()'s program, or {0, nullptr}.
+    std::pair<uint64_t, ProgramData*> find_open_program();
+
     ProgramData* get_program(
         std::string& error,
         const std::string& header,
@@ -196,7 +281,7 @@ private:
 
     TrackableProgramList* m_program_list = nullptr;
     std::thread::id m_gui_thread;   //  the thread that set m_program_list
-    ConditionVariable m_open_cv;   //  an open request finished, or the program list changed
+    ConditionVariable m_gui_task_cv;    //  a GUI task finished, or the program list changed
 
     ConditionVariable m_users_cv;  //  a ProgramData's "users" went down
 

@@ -31,6 +31,8 @@ public:
     virtual void start_program(uint64_t program_id) override;
     virtual void stop_program(uint64_t program_id) override;
     virtual StateChangeSignal& program_state_changes() override;
+    virtual AgentProgramOptions get_options() const override;
+    virtual AgentProgramOptions set_options(const JsonObject& changes) override;
 
 private:
     //  ProgramTracker::StateListener
