@@ -53,6 +53,8 @@ The tools, their argument schemas and the instructions sent to agents are define
 | `start_program` | Starts the open program as its Start button does. Returns its status plus `changed`. Already running: nothing changes (`changed: false` and a `note`). Refused while it is stopping or loading, if the open program changed since the tool checked it, and when it can't start (e.g. an invalid option), with the program's reason; unlike the Start button, that shows no error box. |
 | `stop_program` | Stops the open program as its Stop button does, and returns once its run has ended. Its state may still be `stopping` (with no `last_stop` yet) for a moment: `wait_for_program` shows the final state. Returns its status plus `changed`. Not running, or already stopping: nothing changes (`changed: false` and a `note`). |
 | `wait_for_program` | `{"timeout_s": N}`. Returns as soon as the open program's state changes (or another program is opened), or after `timeout_s`: its status plus `changed` (`false` on a timeout, with a `note`) and `timeout_s` (the one used). At most 240 s: a larger `timeout_s` is clamped, and the result has `clamped_from`. The cap stays under the 300 s read timeout of common MCP clients; long hunts are checked on a schedule instead. |
+| `get_options` | The open program's options: `{"identifier": ..., "options": {...}}`, where `options` is exactly what the program's settings save (`ProgramInstance::to_json()`): an object keyed by option name; a group of options is an object of its own options (with `"Enabled"` if it can be switched off). The console setup (controller, capture card) isn't included and can't be set. Readable while the program runs. Refused while a nested event loop runs on the GUI thread. Programs with tables can give long output. |
+| `set_options` | `{"options": {...}}`: some of `get_options`' keys with new values in the same form. For a group, only the keys named change; any other value replaces the option's value. All or nothing: unknown names and rejected values (wrong type, out of range, not a choice) each give one error, naming the option (`GROUP.KEY` inside groups), and nothing changes. Changes that make the options invalid (the options' own `check_validity()`, then the program's, `ProgramInstance::check_validity()`) give one error, naming all the changed options, since the check doesn't say which option is at fault. Hidden and read-only options can be set too: the saved form doesn't say which they are. Refused while the program is running or stopping, while a nested event loop runs on the GUI thread (e.g. the Restore Defaults confirmation box, which would then wipe the change), and when no program is open. Changes are made on the GUI thread, like the user's edits: the panel shows them at once, and they are saved when the user's would be (when the panel closes or another program opens). Returns the program and the changed options, read in the same GUI-thread call. |
 
 ## Code
 
@@ -76,6 +78,7 @@ layer is upstream's Qt-free `Common/Cpp/HttpServer`.
 | `../AgentServiceSettings.*` | The "Agent API (MCP)" Global Settings group. |
 | `../AgentServiceStatusText.*` | The group's status line, rendered from the service's status. |
 | `../AgentServiceManager.*` | Starts/stops the service from the settings and on app start/exit; updates the status line. |
+| `Common/Cpp/Options/ConfigOptionChanges.*` | Changes options by name, all or nothing, with an error per rejected option (`set_options`). Qt-free. |
 
 The service serves up to 8 connections at once (`HttpServer`'s `max_connections`):
 MCP clients, including the official Python SDK, open a second connection for a GET
@@ -89,7 +92,8 @@ the programs that are open. Everything else goes through the program tracker, as
 the Discord integration does:
 
 - `program_status` reads the open program from the tracker: the newest tracked
-  program (see `ProgramBackend::program_status()` for why).
+  program that is controllable (`ProgramTracker::open_program_state()`, which
+  says why). `get_options` and `set_options` use the same one.
 - `open_program` calls `ProgramTracker::open_program()`, which runs on the HTTP
   handler's thread-pool thread. It posts the request to the GUI thread through
   the program list the main window registers with the tracker
@@ -98,6 +102,34 @@ the Discord integration does:
   (`ProgramSelect::open_program()`), the same way a click does. The wait ends
   early if the main window closes. While a program is running or stopping, the
   request is refused both before it is posted and again on the GUI thread.
+- `get_options` and `set_options` call `ProgramTracker::get_options()` and
+  `set_options()`, which post to the GUI thread as `open_program` does
+  (`ProgramTracker::run_on_gui_thread()`, up to 30 s), so the program can't be
+  closed meanwhile, the user's edits and the agent's don't interleave, and
+  `get_options` never sees a half-done change. A program that is still
+  being built or already being closed isn't controllable, so it isn't the
+  open program: they report that no program is open.
+  Both are refused inside a nested event loop, like `open_program`: the code
+  that runs it may be about to change the options too (a Restore Defaults
+  confirmation box, an option's own dialog box). `get_options` returns
+  `TrackableProgram::current_options()`. `set_options` runs
+  `ProgramSession::set_options()`, which, under the program's lock (so it
+  can't start meanwhile), refuses while the program runs or stops, and
+  otherwise calls `apply_option_changes()`
+  (`Common/Cpp/Options/ConfigOptionChanges.h`) with the program's own
+  `check_validity()`.
+  `ConfigOption::load_json()` silently ignores or clamps values it can't use,
+  and there is no way to check a value without loading it, so that loads the
+  changes, reads each one back (an option that doesn't then hold the value it
+  was given rejects it), and checks validity. On any error, or an exception,
+  it reloads, from the saved form from before, the top-level options the
+  changes named and any other whose saved form changed (a listener may have
+  changed it); if that still doesn't match, it reloads all of them. All of
+  this runs in one GUI-thread call, so the panel (whose widgets update
+  through queued calls) never shows a half-applied change. Nothing is written
+  to the settings file: as with the user's edits, the panel saves its
+  settings when it closes. An exception from a GUI-thread task never reaches
+  Qt: `run_on_gui_thread()` turns it into the request's error.
 - The GUI thread opens the program only from the app's main event loop. Inside
   a nested one (a modal dialog box, a menu run with `exec()`, a native file
   dialog, `processEvents()`), the code that opened it may be using the panel
@@ -155,7 +187,16 @@ already open, unknown, while running or stopping, and without a main window),
 loading, invalid options, and through the program tracker), `wait_for_program`
 (a change, a program ending by itself on a "shiny" or an error with its final
 stats and `last_stop`, a timeout, the cap, bad timeouts, ending when the service
-stops, and a tracker state change), the token, Host (including a
+stops, and a tracker state change), `get_options` and
+`set_options` (round trip, partial and group updates, invalid values, unknown
+names, a program-level validity rule, while running or
+stopping, none open, and refused without a main window; the fake programs'
+options are real `ConfigOption`s, so these run the real
+`apply_option_changes()`), `apply_option_changes()` itself (an option that
+throws while loading, and a listener that changes another option: both are
+put back). The tests that track programs in the program
+tracker singleton run one after another in one registered test
+(`test_production_backend_with_tracker()`), the token, Host (including a
 missing or empty one) and Origin checks, concurrent connections, session idle
 expiry, service start/restart/stop, and that `AgentTools.json` and
 `AgentServer_Tools.cpp` list the same tools.
@@ -175,7 +216,7 @@ The exit code is 0 when all pass. The other command-line tests need the
 
 `agent_mcp_client_check.py` connects with the official MCP Python SDK
 (`pip install mcp`) and checks `initialize`, `tools/list`, `list_programs`,
-`open_program` and `program_status` (including their errors), `start_program`,
+`open_program`, `program_status`, `get_options` and `set_options` (including their errors), `start_program`,
 `stop_program` and `wait_for_program` (a timeout, a wait above the cap that a
 concurrent `stop_program` ends, and the harmless repeats), two tool calls at once, a notification and a ping during a tool call, and a second
 session. It starts the app's agent test server itself:

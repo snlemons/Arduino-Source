@@ -7,6 +7,8 @@ connects to it with the `mcp` package's Streamable HTTP client, and checks:
   - start_program, stop_program and wait_for_program: a timeout, a wait
     that a stop from a second call ends, an over-cap timeout, and starting
     a running program or stopping a stopped one,
+  - get_options and set_options: round trip, a partial update, and rejected
+    updates (invalid value, unknown name) that change nothing,
   - two tool calls at once,
   - a notification and a ping while a tool call is running,
   - a fresh session after the first one ends.
@@ -183,6 +185,31 @@ async def check_start_stop_wait(session, identifier):
     await check_tool_error(session, "wait_for_program", {"timeout_s": -1}, "must be >= 0")
 
 
+async def get_options(session):
+    result = await session.call_tool("get_options", {})
+    check(not result.is_error, "get_options failed: " + text_of(result))
+    options = result.structured_content["options"]
+    check(isinstance(options, dict) and len(options) > 0, "get_options: no options: " + repr(result.structured_content))
+    return options
+
+
+async def check_options(session):
+    before = await get_options(session)
+    result = await session.call_tool("set_options", {"options": before})
+    check(not result.is_error, "set_options round trip failed: " + text_of(result))
+    check(await get_options(session) == before, "the set_options round trip changed the options")
+
+    result = await session.call_tool("set_options", {"options": {"PERIODIC_SAVE": 50}})
+    check(not result.is_error, "set_options failed: " + text_of(result))
+    check(result.structured_content["options"] == {"PERIODIC_SAVE": 50}, "set_options: wrong result: " + repr(result.structured_content))
+    expected = dict(before, PERIODIC_SAVE=50)
+    check(await get_options(session) == expected, "set_options changed more than PERIODIC_SAVE")
+
+    await check_tool_error(session, "set_options", {"options": {"PERIODIC_SAVE": 5000, "NO_SUCH_OPTION": 1}}, "(2 problems)")
+    await check_tool_error(session, "set_options", {"options": {"WALK_DIRECTION": "backward"}}, "option 'WALK_DIRECTION'")
+    check(await get_options(session) == expected, "a rejected set_options changed the options")
+
+
 async def run_checks(url, token):
     http_client = create_mcp_http_client(headers={"Authorization": "Bearer " + token})
     async with http_client:
@@ -194,7 +221,7 @@ async def run_checks(url, token):
 
                 tools = await session.list_tools()
                 names = [tool.name for tool in tools.tools]
-                for name in ("list_programs", "open_program", "program_status", "start_program", "stop_program", "wait_for_program"):
+                for name in ("list_programs", "open_program", "program_status", "start_program", "stop_program", "wait_for_program", "get_options", "set_options"):
                     check(name in names, "tools/list has no " + name + ": " + repr(names))
                 print("ok   tools/list: " + ", ".join(names))
 
@@ -206,6 +233,9 @@ async def run_checks(url, token):
 
                 await check_start_stop_wait(session, programs[0]["identifier"])
                 print("ok   start_program, stop_program and wait_for_program")
+
+                await check_options(session)
+                print("ok   get_options and set_options")
 
                 started = time.monotonic()
                 first, second = await asyncio.gather(

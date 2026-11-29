@@ -19,11 +19,83 @@
 #include <thread>
 #include <vector>
 #include "Common/Cpp/Concurrency/Mutex.h"
+#include "Common/Cpp/Options/BatchOption.h"
+#include "Common/Cpp/Options/ConfigOptionChanges.h"
+#include "Common/Cpp/Options/EnumDropdownOption.h"
+#include "Common/Cpp/Options/FloatingPointOption.h"
+#include "Common/Cpp/Options/GroupOption.h"
+#include "Common/Cpp/Options/SimpleIntegerOption.h"
+#include "Common/Cpp/Options/TimeDurationOption.h"
 #include "Integrations/ProgramTrackerInterfaces.h"
 #include "AgentServer_Backend.h"
 
 namespace PokemonAutomation{
 namespace AgentServer{
+
+
+//  The fake programs' options: real options, like some of Bench Sit's, and
+//  a program-level validity rule, so set_options goes through the real
+//  apply_option_changes().
+class FakeProgramOptions : public BatchOption{
+public:
+    FakeProgramOptions()
+        : BatchOption(LockMode::UNLOCK_WHILE_RUNNING)
+        , WALK_DIRECTION(
+            "Run Direction:",
+            {
+                {0, "forward", "Forward"},
+                {1, "left", "Turn Left"},
+                {2, "right", "Turn Right"},
+            },
+            LockMode::UNLOCK_WHILE_RUNNING,
+            0
+        )
+        , WALK_FORWARD_DURATION("Run Forward Duration:", LockMode::UNLOCK_WHILE_RUNNING, "2000 ms")
+        , PERIODIC_SAVE("Periodically Save:", LockMode::UNLOCK_WHILE_RUNNING, 100, 0, 1000)
+        , SOUND_THRESHOLD("Shiny Sound Threshold:", LockMode::UNLOCK_WHILE_RUNNING, 0.9, 0.0, 1.0)
+        , DAY_NIGHT_FILTER(
+            "Run Forward Only During Day/Night:",
+            LockMode::UNLOCK_WHILE_RUNNING,
+            GroupOption::EnableMode::DEFAULT_DISABLED
+        )
+        , DAY_FILTER_MODE(
+            "Time filter:",
+            {
+                {0, "day", "Day"},
+                {1, "night", "Night"},
+            },
+            LockMode::UNLOCK_WHILE_RUNNING,
+            0
+        )
+    {
+        PA_ADD_OPTION(WALK_DIRECTION);
+        PA_ADD_OPTION(WALK_FORWARD_DURATION);
+        PA_ADD_OPTION(PERIODIC_SAVE);
+        PA_ADD_OPTION(SOUND_THRESHOLD);
+        PA_ADD_OPTION(DAY_NIGHT_FILTER);
+        DAY_NIGHT_FILTER.add_option(DAY_FILTER_MODE, "FilterMode");
+    }
+
+    //  Like ProgramInstance::check_validity() in a program that adds a rule
+    //  across options.
+    std::string program_check_validity() const{
+        std::string error = check_validity();
+        if (!error.empty()){
+            return error;
+        }
+        if (DAY_NIGHT_FILTER.enabled() && (Milliseconds)WALK_FORWARD_DURATION == Milliseconds::zero()){
+            return "Run Forward Only During Day/Night needs a Run Forward Duration.";
+        }
+        return "";
+    }
+
+    IntegerEnumDropdownOption WALK_DIRECTION;
+    MillisecondsOption WALK_FORWARD_DURATION;
+    SimpleIntegerOption<uint32_t> PERIODIC_SAVE;
+    FloatingPointOption SOUND_THRESHOLD;
+    GroupOption DAY_NIGHT_FILTER;
+    IntegerEnumDropdownOption DAY_FILTER_MODE;
+};
 
 
 class FakeAgentBackend : public AgentBackend{
@@ -82,6 +154,34 @@ public:
     void set_program_stats(std::string stats){
         std::lock_guard<Mutex> lg(m_lock);
         open_program_or_throw().stats = std::move(stats);
+    }
+
+    //  The fake programs all share one set of options. Like the program
+    //  tracker, changing them is refused while the program runs or stops.
+    virtual AgentProgramOptions get_options() const override{
+        std::lock_guard<Mutex> lg(m_lock);
+        if (!m_open){
+            throw AgentToolError(NO_OPEN_PROGRAM_ERROR);
+        }
+        return AgentProgramOptions{m_open->identifier, options.to_json()};
+    }
+    virtual AgentProgramOptions set_options(const JsonObject& changes) override{
+        set_options_calls++;
+        std::lock_guard<Mutex> lg(m_lock);
+        if (!m_open){
+            throw AgentToolError(NO_OPEN_PROGRAM_ERROR);
+        }
+        std::string error = program_busy_error(m_open->identifier, m_open->state);
+        if (!error.empty()){
+            throw AgentToolError(error);
+        }
+        std::vector<std::string> errors = apply_option_changes(options, changes, [this]{
+            return options.program_check_validity();
+        });
+        if (!errors.empty()){
+            throw rejected_options_error(errors);
+        }
+        return AgentProgramOptions{m_open->identifier, options.to_json()};
     }
 
 private:
@@ -157,6 +257,10 @@ public:
     std::atomic<size_t> open_program_calls{0};
     std::atomic<size_t> start_program_calls{0};
     std::atomic<size_t> stop_program_calls{0};
+    std::atomic<size_t> set_options_calls{0};
+
+    //  Read them in tests only while no tool call is in flight.
+    FakeProgramOptions options;
 
     //  How long each list_programs call takes, to let clients overlap calls.
     std::atomic<std::chrono::milliseconds> list_programs_delay{std::chrono::milliseconds(0)};

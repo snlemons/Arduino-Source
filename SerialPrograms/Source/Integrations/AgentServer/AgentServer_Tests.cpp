@@ -12,10 +12,14 @@
 #include <chrono>
 #include <functional>
 #include <set>
+#include <stdexcept>
 #include <thread>
 #include "Common/Cpp/Concurrency/AsyncTask.h"
 #include "Common/Cpp/Concurrency/ThreadPool.h"
 #include "Common/Cpp/Json/JsonTools.h"
+#include "Common/Cpp/Options/BatchOption.h"
+#include "Common/Cpp/Options/ConfigOptionChanges.h"
+#include "Common/Cpp/Options/SimpleIntegerOption.h"
 #include "Common/Cpp/ScopeExit.h"
 #include "Common/Cpp/TestRunners/UnitTestDatabase.h"
 #include "Integrations/ProgramTracker.h"
@@ -1011,11 +1015,375 @@ void test_start_stop_wait_production_backend(Logger& logger, ThreadPool& thread_
     }
 }
 
+//  ---- get_options and set_options ----
+//  The fake programs' options are real options (FakeProgramOptions), so these
+//  tests also test apply_option_changes(), which the app uses.
+
+//  The fake programs' options before anything changes them.
+json default_fake_options(){
+    return {
+        {"WALK_DIRECTION", "forward"},
+        {"WALK_FORWARD_DURATION", "2000 ms"},
+        {"PERIODIC_SAVE", 100},
+        {"SOUND_THRESHOLD", 0.9},
+        {"DAY_NIGHT_FILTER", {{"Enabled", false}, {"FilterMode", "day"}}},
+    };
+}
+
+//  get_options' "options", checking that it is about "identifier".
+json get_options_of(McpTestClient& client, const std::string& identifier){
+    json result = call_ok(client, "get_options");
+    test_check(result["identifier"] == identifier, "get_options: wrong program: " + result.dump());
+    return result["options"];
+}
+
+//  Calls set_options, which must fail, and checks its error has each of `expected`.
+void set_options_fails(McpTestClient& client, const json& options, const std::vector<std::string>& expected){
+    json result = client.call_tool("set_options", {{"options", options}});
+    test_check(result["isError"].get<bool>(), "set_options should have failed: " + result.dump());
+    std::string text = result_text(result);
+    for (const std::string& part : expected){
+        test_check(text.find(part) != std::string::npos, "Expected \"" + part + "\" in: " + text);
+    }
+}
+
+
+//  get_options returns the open program's options as they are saved.
+void test_get_options(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+
+    call_fails(client, "get_options", json::object(), NO_OPEN_PROGRAM_ERROR);
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+
+    json options = get_options_of(client, BENCH_SIT);
+    test_check(options == default_fake_options(), "Wrong options: " + options.dump());
+    test_check(options == to_nlohmann(fixture.backend.options.to_json()), "get_options isn't the saved form.");
+    call_fails(client, "get_options", {{"verbose", true}}, "unknown argument");
+
+    //  They can be read while the program runs.
+    fixture.backend.set_program_state(ProgramState::RUNNING);
+    test_check(get_options_of(client, BENCH_SIT) == default_fake_options(), "get_options failed while running.");
+}
+
+
+//  get_options' output passed back unchanged changes nothing, and so does
+//  an empty change.
+void test_set_options_round_trip(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+
+    json before = get_options_of(client, BENCH_SIT);
+    json result = call_ok(client, "set_options", {{"options", before}});
+    test_check(result["identifier"] == BENCH_SIT && result["options"] == before, "Wrong result: " + result.dump());
+    test_check(get_options_of(client, BENCH_SIT) == before, "The round trip changed the options.");
+
+    result = call_ok(client, "set_options", {{"options", json::object()}});
+    test_check(result["options"] == json::object(), "Wrong result for no changes: " + result.dump());
+    test_check(get_options_of(client, BENCH_SIT) == before, "No changes changed the options.");
+    test_check(fixture.backend.set_options_calls == 2, "The backend was not asked twice.");
+
+    call_fails(client, "set_options", json::object(), "options");
+    call_fails(client, "set_options", {{"options", json::array({1})}}, "options");
+    test_check(fixture.backend.set_options_calls == 2, "The backend was asked despite invalid arguments.");
+}
+
+
+//  A partial update changes only the named options; in a group, only the
+//  named keys.
+void test_set_options_partial(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+
+    json result = call_ok(client, "set_options", {{"options", {
+        {"PERIODIC_SAVE", 50},
+        {"DAY_NIGHT_FILTER", {{"Enabled", true}}},
+    }}});
+    json changed = {
+        {"PERIODIC_SAVE", 50},
+        {"DAY_NIGHT_FILTER", {{"Enabled", true}, {"FilterMode", "day"}}},
+    };
+    test_check(result["options"] == changed, "Wrong result: " + result.dump());
+    test_check(fixture.logger.contains("[AgentServer] Tool call: set_options"), "The call was not logged.");
+
+    json expected = default_fake_options();
+    expected["PERIODIC_SAVE"] = 50;
+    expected["DAY_NIGHT_FILTER"]["Enabled"] = true;
+    test_check(get_options_of(client, BENCH_SIT) == expected, "Wrong options after the change.");
+    test_check(
+        fixture.backend.options.PERIODIC_SAVE == 50 && fixture.backend.options.DAY_NIGHT_FILTER.enabled(),
+        "The options themselves didn't change."
+    );
+
+    //  A group key on its own keeps the group's other keys. A whole number
+    //  is a number.
+    call_ok(client, "set_options", {{"options", {
+        {"DAY_NIGHT_FILTER", {{"FilterMode", "night"}}},
+        {"SOUND_THRESHOLD", 1},
+        {"WALK_DIRECTION", "left"},
+    }}});
+    expected["DAY_NIGHT_FILTER"]["FilterMode"] = "night";
+    expected["SOUND_THRESHOLD"] = 1.0;
+    expected["WALK_DIRECTION"] = "left";
+    test_check(get_options_of(client, BENCH_SIT) == expected, "Wrong options after the second change.");
+}
+
+
+//  Invalid values reject the whole update, with one error per option, and
+//  nothing changes.
+void test_set_options_invalid(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+
+    set_options_fails(
+        client,
+        {
+            {"PERIODIC_SAVE", 5000},
+            {"WALK_DIRECTION", "backward"},
+            {"SOUND_THRESHOLD", 5.0},
+            {"DAY_NIGHT_FILTER", {{"Enabled", "yes"}, {"FilterMode", "night"}}},
+        },
+        {
+            "set_options changed nothing (4 problems):",
+            "\n- option 'PERIODIC_SAVE' can't hold 5000 (it would become 1000): out of range, or not in the form it takes",
+            "\n- option 'WALK_DIRECTION' doesn't allow \"backward\" (out of range, or not one of its choices); it is \"forward\"",
+            "\n- option 'SOUND_THRESHOLD' can't hold 5.0 (it would become 1.0): out of range, or not in the form it takes",
+            "\n- option 'DAY_NIGHT_FILTER.Enabled' takes true or false, not a string",
+        }
+    );
+    test_check(get_options_of(client, BENCH_SIT) == default_fake_options(), "A rejected update changed the options.");
+    test_check(fixture.backend.options.DAY_FILTER_MODE.current_value() == 0, "The valid part of a rejected update was kept.");
+
+    //  One problem is one line.
+    call_fails(client, "set_options", {{"options", {{"PERIODIC_SAVE", "50"}}}},
+        "set_options changed nothing: option 'PERIODIC_SAVE' takes a whole number, not a string"
+    );
+    call_fails(client, "set_options", {{"options", {{"DAY_NIGHT_FILTER", 1}}}},
+        "set_options changed nothing: option 'DAY_NIGHT_FILTER' takes an object, not a whole number"
+    );
+
+    //  A value the option takes, but then reports as invalid.
+    call_fails(client, "set_options", {{"options", {{"WALK_FORWARD_DURATION", "soon"}, {"PERIODIC_SAVE", 10}}}},
+        "set_options changed nothing: with options 'PERIODIC_SAVE', 'WALK_FORWARD_DURATION' changed, the options are invalid: "
+    );
+    test_check(get_options_of(client, BENCH_SIT) == default_fake_options(), "A rejected update changed the options.");
+}
+
+
+//  Unknown names reject the whole update, each one listed.
+void test_set_options_unknown(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+
+    set_options_fails(
+        client,
+        {
+            {"NO_SUCH_OPTION", 1},
+            {"DAY_NIGHT_FILTER", {{"NoSuchKey", true}}},
+            {"PERIODIC_SAVE", 50},
+        },
+        {
+            "set_options changed nothing (2 problems):",
+            "\n- unknown option 'DAY_NIGHT_FILTER.NoSuchKey'",
+            "\n- unknown option 'NO_SUCH_OPTION'",
+        }
+    );
+    test_check(get_options_of(client, BENCH_SIT) == default_fake_options(), "An update with unknown names changed the options.");
+
+    //  Names are case-sensitive, as saved.
+    call_fails(client, "set_options", {{"options", {{"periodic_save", 50}}}}, "set_options changed nothing: unknown option 'periodic_save'");
+}
+
+
+//  A program's own validity rule across options (ProgramInstance::check_validity())
+//  rejects the whole update.
+void test_set_options_program_validity(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+
+    //  Each change on its own is fine; together they break the rule.
+    call_ok(client, "set_options", {{"options", {{"WALK_FORWARD_DURATION", "0 ms"}}}});
+    json before = get_options_of(client, BENCH_SIT);
+    call_fails(
+        client, "set_options", {{"options", {{"DAY_NIGHT_FILTER", {{"Enabled", true}}}, {"PERIODIC_SAVE", 50}}}},
+        "set_options changed nothing: with options 'DAY_NIGHT_FILTER.Enabled', 'PERIODIC_SAVE' changed, the options are invalid: "
+        "Run Forward Only During Day/Night needs a Run Forward Duration."
+    );
+    test_check(get_options_of(client, BENCH_SIT) == before, "A change the program's rule rejects changed the options.");
+    test_check(!fixture.backend.options.DAY_NIGHT_FILTER.enabled(), "The group was left enabled.");
+}
+
+
+//  Options can't be changed while the program runs or stops, or when no
+//  program is open.
+void test_set_options_refused(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    json change = {{"options", {{"PERIODIC_SAVE", 50}}}};
+
+    call_fails(client, "set_options", change, NO_OPEN_PROGRAM_ERROR);
+
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+    fixture.backend.set_program_state(ProgramState::RUNNING);
+    call_fails(client, "set_options", change, "program '" + BENCH_SIT + "' is running; stop it first");
+    fixture.backend.set_program_state(ProgramState::STOPPING);
+    call_fails(client, "set_options", change, "program '" + BENCH_SIT + "' is stopping; wait until it has stopped");
+    test_check(get_options_of(client, BENCH_SIT) == default_fake_options(), "The options changed while the program ran.");
+
+    //  A program that isn't ready yet can be set up.
+    fixture.backend.set_program_state(ProgramState::NOT_READY);
+    call_ok(client, "set_options", change);
+    fixture.backend.set_program_state(ProgramState::STOPPED);
+    call_ok(client, "set_options", {{"options", {{"PERIODIC_SAVE", 60}}}});
+    test_check(fixture.backend.options.PERIODIC_SAVE == 60, "The options didn't change once stopped.");
+}
+
+
+//  The production backend, through the program tracker, without a main
+//  window (as in these tests): reading and changing options is refused
+//  clearly, as they are read and changed on the GUI thread. Uses the
+//  tracker singleton: see test_production_backend_with_tracker().
+void test_options_production_backend(Logger& logger, ThreadPool& thread_pool){
+    CapturingLogger log(logger);
+    ProgramBackend backend;
+    AgentService service(log, thread_pool, backend);
+    start_on_free_port(service, AgentServiceFixture::default_config());
+
+    McpTestClient client(thread_pool, service.status().port, TEST_ACCESS_TOKEN);
+    client.initialize();
+    json change = {{"options", {{"PERIODIC_SAVE", 50}}}};
+    TrackedTestProgram open(BENCH_SIT, ProgramState::STOPPED);
+    call_fails(client, "get_options", json::object(), "options can't be read now: the program list isn't shown");
+    call_fails(client, "set_options", change, "options can't be changed now: the program list isn't shown");
+}
+
+
 //  The tests that use the program tracker singleton, one after the other:
 //  the tests run in parallel.
 void test_production_backend_with_tracker(Logger& logger, ThreadPool& thread_pool){
     test_open_program_production_backend(logger, thread_pool);
     test_start_stop_wait_production_backend(logger, thread_pool);
+    test_options_production_backend(logger, thread_pool);
+}
+
+
+//  ---- apply_option_changes() on its own ----
+
+//  An option whose load_json() throws for the value "throw", as a broken
+//  option or listener might.
+class ThrowingOption : public ConfigOption{
+public:
+    //  No UI: the tests don't show it.
+    virtual UiWrapper make_ui_component(void*) override{
+        return UiWrapper();
+    }
+    virtual JsonValue to_json() const override{
+        return JsonValue(m_value);
+    }
+    virtual void load_json(const JsonValue& json) override{
+        const std::string* value = json.to_string();
+        if (value == nullptr){
+            return;
+        }
+        if (*value == "throw"){
+            throw std::runtime_error("broken option");
+        }
+        m_value = *value;
+    }
+
+private:
+    std::string m_value = "ok";
+};
+
+class ChangeTestOptions : public BatchOption{
+public:
+    ChangeTestOptions()
+        : BatchOption(LockMode::UNLOCK_WHILE_RUNNING)
+        , A("A", LockMode::UNLOCK_WHILE_RUNNING, 1, 0, 100)
+        , B("B", LockMode::UNLOCK_WHILE_RUNNING, 2, 0, 100)
+        , C("C", LockMode::UNLOCK_WHILE_RUNNING, 3, 0, 100)
+    {
+        PA_ADD_OPTION(A);
+        PA_ADD_OPTION(B);
+        PA_ADD_OPTION(C);
+        PA_ADD_OPTION(Z_THROWING);
+    }
+
+    SimpleIntegerOption<uint32_t> A;
+    SimpleIntegerOption<uint32_t> B;
+    SimpleIntegerOption<uint32_t> C;
+    ThrowingOption Z_THROWING;
+};
+
+//  Sets B to 99 whenever A changes, as programs' listeners update one option
+//  from another.
+class SetBWhenAChanges : public ConfigOption::Listener{
+public:
+    explicit SetBWhenAChanges(ChangeTestOptions& options)
+        : m_options(options)
+    {
+        m_options.A.add_listener(*this);
+    }
+    ~SetBWhenAChanges(){
+        m_options.A.remove_listener(*this);
+    }
+    virtual void on_config_value_changed(void*) override{
+        m_options.B.set(99);
+    }
+
+private:
+    ChangeTestOptions& m_options;
+};
+
+
+//  If loading the changes throws, the options are put back and the failure
+//  is reported.
+void test_apply_option_changes_exception(Logger&, ThreadPool&){
+    ChangeTestOptions options;
+    const JsonValue before = options.to_json();
+
+    //  A is loaded before Z_THROWING throws.
+    JsonValue changes = from_nlohmann(json{{"A", 5}, {"Z_THROWING", "throw"}});
+    std::vector<std::string> errors = apply_option_changes(options, *changes.to_object(), nullptr);
+    test_check(
+        errors == std::vector<std::string>{"changing the options failed: broken option"},
+        "Wrong errors: " + json(errors).dump()
+    );
+    test_check(options.to_json() == before, "The options were not put back: " + options.to_json().dump());
+}
+
+
+//  An option a listener changed is put back too, though the update didn't
+//  name it; when the update succeeds, the listener's change stays.
+void test_apply_option_changes_listener(Logger&, ThreadPool&){
+    ChangeTestOptions options;
+    SetBWhenAChanges listener(options);
+    const JsonValue before = options.to_json();
+
+    JsonValue rejected = from_nlohmann(json{{"A", 5}, {"C", 5000}});
+    std::vector<std::string> errors = apply_option_changes(options, *rejected.to_object(), nullptr);
+    test_check(
+        errors.size() == 1 && errors[0].starts_with("option 'C' can't hold 5000"),
+        "Wrong errors: " + json(errors).dump()
+    );
+    test_check(options.to_json() == before, "The options were not put back: " + options.to_json().dump());
+
+    JsonValue accepted = from_nlohmann(json{{"A", 5}});
+    errors = apply_option_changes(options, *accepted.to_object(), nullptr);
+    test_check(errors.empty(), "A valid change was rejected: " + json(errors).dump());
+    test_check(options.A == 5u && options.B == 99u && options.C == 3u, "Wrong options after the change: " + options.to_json().dump());
 }
 
 
@@ -1032,7 +1400,7 @@ void add_tests_AgentServer(UnitTestDatabase& database, ThreadPool& thread_pool){
     database.add<AgentServerTest>("AgentServer - open_program with an unknown identifier", thread_pool, test_open_program_unknown);
     database.add<AgentServerTest>("AgentServer - open_program while a program runs", thread_pool, test_open_program_while_running);
     database.add<AgentServerTest>("AgentServer - program_status", thread_pool, test_program_status);
-    database.add<AgentServerTest>("AgentServer - open_program, program_status, start, stop and wait through the program tracker", thread_pool, test_production_backend_with_tracker);
+    database.add<AgentServerTest>("AgentServer - open_program, program_status, start, stop, wait, get_options and set_options through the program tracker", thread_pool, test_production_backend_with_tracker);
     database.add<AgentServerTest>("AgentServer - Bearer token required", thread_pool, test_bearer_token);
     database.add<AgentServerTest>("AgentServer - Host check and allow-list", thread_pool, test_host_check);
     database.add<AgentServerTest>("AgentServer - Origin check", thread_pool, test_origin_check);
@@ -1046,6 +1414,15 @@ void add_tests_AgentServer(UnitTestDatabase& database, ThreadPool& thread_pool){
     database.add<AgentServerTest>("AgentServer - wait_for_program timeout", thread_pool, test_wait_for_program_timeout);
     database.add<AgentServerTest>("AgentServer - wait_for_program timeout above the cap", thread_pool, test_wait_for_program_clamped);
     database.add<AgentServerTest>("AgentServer - wait_for_program ends when the service stops", thread_pool, test_wait_for_program_service_stop);
+    database.add<AgentServerTest>("AgentServer - get_options", thread_pool, test_get_options);
+    database.add<AgentServerTest>("AgentServer - set_options round trip", thread_pool, test_set_options_round_trip);
+    database.add<AgentServerTest>("AgentServer - set_options partial update", thread_pool, test_set_options_partial);
+    database.add<AgentServerTest>("AgentServer - set_options with invalid values", thread_pool, test_set_options_invalid);
+    database.add<AgentServerTest>("AgentServer - set_options with unknown names", thread_pool, test_set_options_unknown);
+    database.add<AgentServerTest>("AgentServer - set_options while running or with no program", thread_pool, test_set_options_refused);
+    database.add<AgentServerTest>("AgentServer - set_options with a program's own validity rule", thread_pool, test_set_options_program_validity);
+    database.add<AgentServerTest>("AgentServer - apply_option_changes puts the options back after an exception", thread_pool, test_apply_option_changes_exception);
+    database.add<AgentServerTest>("AgentServer - apply_option_changes puts back options a listener changed", thread_pool, test_apply_option_changes_listener);
 }
 
 

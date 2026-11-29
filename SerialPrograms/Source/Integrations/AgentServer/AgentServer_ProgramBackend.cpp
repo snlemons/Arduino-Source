@@ -23,6 +23,10 @@ namespace{
 //  box the user has open.
 const std::chrono::seconds OPEN_PROGRAM_TIMEOUT(30);
 
+//  How long get_options and set_options wait for the GUI thread to read or
+//  change the options, which takes milliseconds, for the same reason.
+const std::chrono::seconds OPTIONS_TIMEOUT(30);
+
 //  "---- Shiny Hunting ----" -> "Shiny Hunting"
 std::string heading_text(const std::string& display_name){
     size_t start = display_name.find_first_not_of("- ");
@@ -136,6 +140,32 @@ StateChangeSignal& ProgramBackend::program_state_changes(){
 }
 void ProgramBackend::on_program_state_changed(){
     m_state_changes.notify();
+}
+
+AgentProgramOptions ProgramBackend::get_options() const{
+    AgentProgramOptions ret;
+    std::string error = ProgramTracker::instance().get_options(ret.identifier, ret.options, OPTIONS_TIMEOUT);
+    if (!error.empty()){
+        throw AgentToolError(error);
+    }
+    return ret;
+}
+
+AgentProgramOptions ProgramBackend::set_options(const JsonObject& changes){
+    AgentProgramOptions ret;
+    std::vector<std::string> errors;
+    std::string error = ProgramTracker::instance().set_options(
+        changes, errors,
+        ret.identifier, ret.options,
+        OPTIONS_TIMEOUT
+    );
+    if (!error.empty()){
+        throw AgentToolError(error);
+    }
+    if (!errors.empty()){
+        throw rejected_options_error(errors);
+    }
+    return ret;
 }
 
 
