@@ -30,6 +30,7 @@
 #endif
 #include "Controllers/SerialPort/SerialPortPollerQt.h"
 #include "Integrations/DiscordSettingsOption.h"
+#include "Integrations/AgentServiceManager.h"
 #include "Integrations/DiscordSocial/DiscordSocial.h"
 #include "Integrations/DppIntegration/DppClient.h"
 #include "Integrations/DiscordWebhook.h"
@@ -316,7 +317,12 @@ int run_program(int argc, char *argv[]){
     w.raise(); // bring the window to front on macOS
     set_permissions(w);
 
+    //  The agent API (Global Settings -> Agent API), if it is enabled.
+    Integration::AgentServiceManager::instance().start();
+
     int ret = application.exec();
+
+    Integration::AgentServiceManager::instance().stop();
 
     //  Write program settings back to the json file.
     std::cout << "Saving Settings..." << std::endl;

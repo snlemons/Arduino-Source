@@ -34,6 +34,7 @@ class SleepSuppressOptions;
 class DeviceAliasOptions;
 namespace Integration{
     class DiscordSettingsOption;
+    class AgentServiceSettingsOption;
 }
 class AudioPipelineOptions;
 class VideoPipelineOptions;
@@ -104,6 +105,8 @@ public:
     BooleanCheckBoxOption RICH_PRESENCE;
     BooleanCheckBoxOption ALL_STATS;
     Pimpl<Integration::DiscordSettingsOption> DISCORD;
+
+    Pimpl<Integration::AgentServiceSettingsOption> AGENT_SERVICE;
 
     SectionDividerOption m_advanced_options;
 

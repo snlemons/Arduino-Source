@@ -991,6 +991,10 @@ file(GLOB LIBRARY_SOURCES
     Source/Integrations/AgentServer/AgentServer_ToolDefinitions.h
     Source/Integrations/AgentServer/AgentServer_Tools.cpp
     Source/Integrations/AgentServer/AgentServer_Tools.h
+    Source/Integrations/AgentServiceManager.cpp
+    Source/Integrations/AgentServiceManager.h
+    Source/Integrations/AgentServiceSettings.cpp
+    Source/Integrations/AgentServiceSettings.h
     Source/Integrations/DiscordIntegrationSettings.cpp
     Source/Integrations/DiscordIntegrationSettings.h
     Source/Integrations/DiscordIntegrationTable.cpp
