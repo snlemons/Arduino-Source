@@ -30,6 +30,26 @@ namespace PokemonAutomation{
 
 
 
+namespace{
+
+//  In a catch block: the message of the exception being handled.
+std::string current_exception_message(){
+    try{
+        throw;
+    }catch (Exception& e){
+        std::string message = e.message();
+        return message.empty() ? e.name() : message;
+    }catch (std::exception& e){
+        return e.what();
+    }catch (...){
+        return "Unknown error.";
+    }
+}
+
+}
+
+
+
 ProgramSession::RunningProgramScope::RunningProgramScope(ProgramSession& session)
     : m_session(session)
 {
@@ -322,15 +342,42 @@ std::string ProgramSession::stop_program(){
 void ProgramSession::run_program(){
     SleepSuppressScope sleep_scope(GlobalSettings::instance().SLEEP_SUPPRESS->PROGRAM_RUNNING);
 
+    //  Every way out of the run ends it here, after RunningProgramScope (in
+    //  run_program_steps()) is gone: once STOPPED, start_program() may join
+    //  this thread under m_lock, which the scope's destructor takes.
+    bool ran = false;
+    try{
+        run_program_steps(ran);
+    }catch (...){
+        report_error(current_exception_message());
+    }
+
+    std::lock_guard<Mutex> lg(m_lock);
+    try{
+        push_stats();
+        if (ran){
+            update_historical_stats_with_current();
+        }
+    }catch (...){
+        push_error("Unable to save the stats: " + current_exception_message());
+    }
+    set_state(ProgramState::STOPPED);
+}
+void ProgramSession::run_program_steps(bool& ran){
     {
         std::lock_guard<Mutex> lg(m_lock);
         if (current_state() != ProgramState::RUNNING){
+            //  Stopped before it began.
             return;
         }
 
+        //  start_program() checked this too, so it fails only if the
+        //  options changed since.
         std::string error = check_validity();
         if (!error.empty()){
-            throw UserSetupError(logger(), std::move(error));
+            m_logger.log(error, COLOR_RED);
+            push_error(error);
+            return;
         }
 
         m_current_stats = m_descriptor.make_stats();
@@ -353,6 +400,7 @@ void ProgramSession::run_program(){
             return;
         }
         std::unique_ptr<ProgramEnvironment> env = make_env(program_info);
+        ran = true;
         try{
             logger().log("<b>Starting Program: " + identifier() + "</b>");
             env->log_to_ui("- Starting Program -");
@@ -443,13 +491,6 @@ void ProgramSession::run_program(){
                 "Unknown error."
             );
         }
-    }
-
-    {
-        std::lock_guard<Mutex> lg(m_lock);
-        push_stats();
-        update_historical_stats_with_current();
-        set_state(ProgramState::STOPPED);
     }
 }
 

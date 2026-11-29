@@ -154,6 +154,9 @@ private:
 
 private:
     void run_program();
+    //  The run, up to the end of its RunningProgramScope. Sets "ran" once
+    //  the program itself starts, so its stats count.
+    void run_program_steps(bool& ran);
 
 
 private:
