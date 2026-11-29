@@ -10,8 +10,10 @@
  *  it hands out, so a write that outlives its connection can never
  *  reach a later client's socket.
  *
- *  It handles one connection at a time: a client that connects while
- *  one is active is rejected.
+ *  By default it handles one connection at a time: a client that
+ *  connects while one is active is rejected. The WinSocket and POSIX
+ *  backends take a "max_connections" constructor argument to serve
+ *  several connections at once; clients beyond that are rejected.
  *
  *  Lifecycle: destroying the server stops it and closes every live
  *  connection. The shared ownership only guarantees the connection
@@ -59,8 +61,8 @@ public:
         //  meantime (see AbstractServerSocketConnection).
         virtual void on_connect(ConnectionPtr connection){}
 
-        //  A new client was rejected because a connection is already
-        //  active.
+        //  A new client was rejected because as many connections as the
+        //  server allows are already active.
         virtual void on_connect_rejected(){}
 
         //  Data arrived on "connection". "data" is only valid for the
@@ -94,10 +96,11 @@ public:
     //  may be retried. The server stops only when it is destroyed.
     virtual void start(const std::string& address, uint16_t port) = 0;
 
-    //  The connection currently being served, or nullptr when none is
-    //  active. The pointer is valid for the life of that connection
-    //  (see AbstractServerSocketConnection), not just while this call
-    //  is running.
+    //  The connection currently being served (with several, the most
+    //  recently accepted one), or nullptr when none is active. The
+    //  pointer is valid for the life of that connection (see
+    //  AbstractServerSocketConnection), not just while this call is
+    //  running.
     virtual ConnectionPtr active_connection() = 0;
 
 

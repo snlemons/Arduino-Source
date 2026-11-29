@@ -1978,6 +1978,111 @@ private:
 };
 
 
+//  With max_connections = 2 (WinSocket and POSIX backends): two clients
+//  are served at once, each on its own connection; a third is rejected
+//  while both are open; once one closes, a new client is accepted.
+template <typename ClientSocketType, typename ServerSocketType>
+class Test_ServerSocket_TwoConnections : public TestServerSocket<ClientSocketType, ServerSocketType>{
+public:
+    using TestServerSocket<ClientSocketType, ServerSocketType>::TestServerSocket;
+
+    virtual UnitTestResult run(Logger& logger, CancellableScope& scope) const override{
+        Server2Listener server_listener;
+        ServerSocketType server(this->m_thread_pool, 2);
+        server.add_listener(server_listener);
+
+        uint16_t port;
+        if (!this->start_server(server, server_listener, port)){
+            return "Failed to start the server";
+        }
+
+        //  Sends "text" and waits for its echo, which must be all the client
+        //  has received.
+        auto echo_works = [](ClientSocketType& client, ClientListener& listener, const std::string& text){
+            if (client.send(text.data(), text.size()) != text.size()){
+                return false;
+            }
+            if (!listener.waiter.wait_for(
+                SOCKET_TEST_WAIT,
+                [&listener, &text]{ return listener.received.size() >= text.size(); }
+            )){
+                return false;
+            }
+            return std::string(listener.received.begin(), listener.received.end()) == text;
+        };
+
+        std::string error;
+        {
+            ClientListener first_listener;
+            ClientSocketType first(this->m_thread_pool);
+            first.add_listener(first_listener);
+            ClientListener second_listener;
+            ClientSocketType second(this->m_thread_pool);
+            second.add_listener(second_listener);
+
+            if (!this->connect_client(first, first_listener, port, 1)){
+                error = "The first client did not connect";
+            }else if (!this->connect_client(second, second_listener, port, 1)){
+                error = "The second client did not connect";
+            }else if (!server_listener.waiter.wait_for(
+                SOCKET_TEST_WAIT,
+                [&server_listener]{ return server_listener.connected.load() >= 2; }
+            )){
+                error = "The server did not accept both clients";
+            }else if (server_listener.rejected.load() != 0){
+                error = "A client was rejected below the connection limit";
+            }else if (!echo_works(first, first_listener, "first")){
+                error = "The first client's echo failed";
+            }else if (!echo_works(second, second_listener, "second")){
+                error = "The second client's echo failed";
+            }else{
+                ClientListener third_listener;
+                ClientSocketType third(this->m_thread_pool);
+                third.add_listener(third_listener);
+                third.connect("127.0.0.1", port);
+                if (!server_listener.waiter.wait_for(
+                    SOCKET_TEST_WAIT,
+                    [&server_listener]{ return server_listener.rejected.load() >= 1; }
+                )){
+                    error = "A third client was not rejected at the connection limit";
+                }
+            }
+
+            //  Free a place: a new client is accepted and served.
+            first.close();
+            if (error.empty()){
+                bool accepted = false;
+                for (int attempt = 0; attempt < 20 && !accepted; attempt++){
+                    ClientListener fourth_listener;
+                    ClientSocketType fourth(this->m_thread_pool);
+                    fourth.add_listener(fourth_listener);
+                    const int connected_before = server_listener.connected.load();
+                    if (!this->connect_client(fourth, fourth_listener, port, 1)){
+                        continue;
+                    }
+                    if (server_listener.waiter.wait_for(
+                        std::chrono::seconds(2),
+                        [&server_listener, connected_before]{ return server_listener.connected.load() > connected_before; }
+                    )){
+                        accepted = echo_works(fourth, fourth_listener, "fourth");
+                    }
+                    fourth.close();
+                }
+                if (!accepted){
+                    error = "No new client was served after the first one closed";
+                }
+            }
+            second.close();
+        }
+
+        if (!error.empty()){
+            return error;
+        }
+        return true;
+    }
+};
+
+
 template <typename ClientSocketType, typename ServerSocketType>
 void add_server_socket2_tests(UnitTestDatabase& database, ThreadPool& thread_pool, const char* backend_name){
     const std::string prefix = "ServerSocket (" + std::string(backend_name) + ") - ";
@@ -2377,9 +2482,15 @@ void add_tests_ServerSocket(UnitTestDatabase& database, ThreadPool& thread_pool)
     );
 #ifndef _WIN32
     add_server_socket2_tests<ClientSocket_POSIX, ServerSocket_POSIX>(database, thread_pool, "POSIX");
+    database.add<Test_ServerSocket_TwoConnections<ClientSocket_POSIX, ServerSocket_POSIX>>(
+        thread_pool, "ServerSocket (POSIX) - max_connections = 2 serves two clients at once"
+    );
 #endif
 #ifdef _WIN32
     add_server_socket2_tests<ClientSocket_WinSocket, ServerSocket_WinSocket>(database, thread_pool, "WinSocket");
+    database.add<Test_ServerSocket_TwoConnections<ClientSocket_WinSocket, ServerSocket_WinSocket>>(
+        thread_pool, "ServerSocket (WinSocket) - max_connections = 2 serves two clients at once"
+    );
 #endif
 }
 

@@ -4,7 +4,11 @@
  *
  *  The "AbstractServerSocket" implementation of "AbstractHttpServer": a
  *  minimal HTTP/1.1 server on the platform's default server socket
- *  backend, for a single local client that issues one request at a time.
+ *  backend, for local clients that issue one request at a time per
+ *  connection. It serves one connection at a time unless constructed
+ *  with a larger "max_connections" (e.g. for an MCP client, which sends
+ *  concurrent POSTs on separate connections, and a GET probe next to
+ *  them).
  *  The request/response types, the handler contract, and the threading
  *  rules are in "AbstractHttpServer.h"; this file documents the
  *  implementation.
@@ -51,7 +55,9 @@ public:
 
 
 public:
-    explicit HttpServer(ThreadPool& thread_pool);
+    //  Up to "max_connections" clients are served at once, each by its own
+    //  connection task; further clients are rejected ("on_connect_rejected").
+    explicit HttpServer(ThreadPool& thread_pool, size_t max_connections = 1);
     ~HttpServer();
 
     virtual void start(const std::string& address, uint16_t port, Handler handler) override;
@@ -148,12 +154,14 @@ private:
 
 private:
     ThreadPool& m_thread_pool;
+    const size_t m_max_connections;
 
-    //  Guards m_socket, m_connection, and m_handler. Never held across a
+    //  Guards m_socket, m_connections, and m_handler. Never held across a
     //  blocking wait, a task destruction, or a socket destruction.
     mutable Mutex m_lock;
     std::unique_ptr<AbstractServerSocket> m_socket;
-    std::shared_ptr<Connection> m_connection;
+    //  The connections being served (at most m_max_connections).
+    std::vector<std::shared_ptr<Connection>> m_connections;
     Handler m_handler;
 
     //  Guards m_tasks. Never held while an AsyncTask destructor runs:
