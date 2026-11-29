@@ -979,6 +979,7 @@ file(GLOB LIBRARY_SOURCES
     Source/Controllers/SerialPort/SerialPortPollerQt.cpp
     Source/Controllers/SerialPort/SerialPortPollerQt.h
     Source/Integrations/AgentServer/AgentServer_Backend.h
+    Source/Integrations/AgentServer/AgentServer_FakeBackend.h
     Source/Integrations/AgentServer/AgentServer_McpServer.cpp
     Source/Integrations/AgentServer/AgentServer_McpServer.h
     Source/Integrations/AgentServer/AgentServer_ProgramBackend.cpp
@@ -987,6 +988,10 @@ file(GLOB LIBRARY_SOURCES
     Source/Integrations/AgentServer/AgentServer_RandomHex.h
     Source/Integrations/AgentServer/AgentServer_Service.cpp
     Source/Integrations/AgentServer/AgentServer_Service.h
+    Source/Integrations/AgentServer/AgentServer_TestHarness.cpp
+    Source/Integrations/AgentServer/AgentServer_TestHarness.h
+    Source/Integrations/AgentServer/AgentServer_Tests.cpp
+    Source/Integrations/AgentServer/AgentServer_Tests.h
     Source/Integrations/AgentServer/AgentServer_ToolDefinitions.cpp
     Source/Integrations/AgentServer/AgentServer_ToolDefinitions.h
     Source/Integrations/AgentServer/AgentServer_Tools.cpp
