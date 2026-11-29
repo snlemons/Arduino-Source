@@ -17,6 +17,7 @@
 #include "Common/Cpp/Exceptions.h"
 #include "Common/Cpp/ImageResolution.h"
 #include "Common/Cpp/ScopeExit.h"
+#include "Common/Qt/EventDepthApplication.h"
 #include "Common/Qt/GlobalThreadPoolsQt.h"
 #include "StaticRegistration.h"
 #include "CommonFramework/GlobalAutoPaths.h"
@@ -97,10 +98,11 @@ int run_program(int argc, char *argv[]){
 
 #if defined(__APPLE__)
     Filesystem::set_startup_profile(argc, argv);
-    QApplication application(argc, argv);
-#else
-    QApplication application(argc, argv);
 #endif
+    //  A QApplication that also counts nested event handling, so GUI-thread
+    //  code can tell whether it runs from the main event loop or from inside
+    //  a nested one (a dialog box, a native file dialog, processEvents()).
+    EventDepthApplication application(argc, argv);
 
 #ifdef PA_DPP
     // Configure OpenSSL before DPP or background tasks create a TLS context.

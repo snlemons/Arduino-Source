@@ -15,6 +15,7 @@
 #include <QLabel>
 #include <QPushButton>
 #include <QMessageBox>
+#include <QThread>
 #include "Common/Cpp/ScopeExit.h"
 #include "Common/Cpp/Exceptions.h"
 #include "Common/Cpp/Logging/MultiOutputLogger.h"
@@ -23,6 +24,7 @@
 #include "Common/Cpp/CpuId/CpuId.h"
 #include "Common/Cpp/ColoredText.h"
 #include "Common/Qt/CollapsibleGroupBox.h"
+#include "Common/Qt/EventDepthApplication.h"
 #include "Common/Qt/UiStateQtWidget.h"
 #include "PanelLists.h"
 #include "CommonFramework/Globals.h"
@@ -34,6 +36,7 @@
 #include "CommonFramework/Options/Environment/ThemeSelectorOption.h"
 #include "CommonFramework/Options/QtWidget/WallpaperWidget.h"
 #include "CommonFramework/Windows/DpiScaler.h"
+#include "Integrations/ProgramTracker.h"
 #include "WindowTracker.h"
 #include "ButtonDiagram.h"
 #include "MainWindow.h"
@@ -288,9 +291,11 @@ MainWindow::MainWindow(QWidget* parent)
     GlobalSettings::instance().WALLPAPER.add_listener(*this);
     SystemSleepController::instance().add_listener(*this);
     update_wallpaper();
+    ProgramTracker::instance().set_program_list(this);
 //    cout << "Done constructing" << endl;
 }
 MainWindow::~MainWindow(){
+    ProgramTracker::instance().set_program_list(nullptr);
     close_panel();
     SystemSleepController::instance().remove_listener(*this);
     GlobalSettings::instance().WINDOW_SIZE->WIDTH.remove_listener(*this);
@@ -322,6 +327,9 @@ int32_t move_y_within_screen_bounds(int32_t y_pos){
 
 
 void MainWindow::closeEvent(QCloseEvent* event){
+    //  The app is closing: stop taking open_program() requests, and end the
+    //  waits of those in flight, before the event loop stops running them.
+    ProgramTracker::instance().set_program_list(nullptr);
     close_all_windows();
     QMainWindow::closeEvent(event);
 }
@@ -434,6 +442,40 @@ void MainWindow::on_idle(){
         m_settings->setEnabled(true);
     }
     check_new_version();
+}
+
+
+void MainWindow::post_to_gui_thread(std::function<void()> task){
+    //  Called on the agent API's thread-pool threads. On Windows with the Qt
+    //  adoption bug, those are QThreads (Common/Cpp/Concurrency/Thread.cpp),
+    //  so posting from them doesn't make Qt adopt a foreign thread. The event
+    //  is dropped, without running, if this window is destroyed first.
+    QMetaObject::invokeMethod(this, std::move(task), Qt::QueuedConnection);
+}
+std::string MainWindow::open_program(const std::string& identifier){
+    //  Only open from the app's main event loop, with nothing else of the
+    //  app's on the stack. A modal dialog box, a native file dialog or a
+    //  processEvents() call runs a nested event loop from inside some code,
+    //  and that code may be using the panel that opening would replace.
+    //  loopLevel() counts the QEventLoops; event_depth() also counts nested
+    //  loops that aren't QEventLoops (native dialogs, processEvents()).
+    //
+    //  "Depth 1 is the main loop" only holds once application.exec() runs.
+    //  It does here: requests come from the agent API, which starts
+    //  (AgentServiceManager::start() in Main.cpp) after this window is
+    //  constructed and right before exec().
+    if (QThread::currentThread()->loopLevel() != 1 || EventDepthApplication::event_depth() != 1){
+        return NESTED_EVENT_LOOP_ERROR;
+    }
+    std::string error = m_program_list->open_program(identifier);
+    if (!error.empty()){
+        return error;
+    }
+    //  Loading a panel reports its own failures (a message box, the log).
+    if (m_current_panel == nullptr || m_current_panel->descriptor().identifier() != identifier){
+        return "program '" + identifier + "' failed to open; see the SerialPrograms log";
+    }
+    return "";
 }
 
 

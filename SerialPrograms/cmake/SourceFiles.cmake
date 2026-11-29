@@ -459,6 +459,8 @@ file(GLOB LIBRARY_SOURCES
     ../Common/Qt/CodeValidator.h
     ../Common/Qt/CollapsibleGroupBox.cpp
     ../Common/Qt/CollapsibleGroupBox.h
+    ../Common/Qt/EventDepthApplication.cpp
+    ../Common/Qt/EventDepthApplication.h
     ../Common/Qt/GlobalThreadPoolsQt.cpp
     ../Common/Qt/GlobalThreadPoolsQt.h
     ../Common/Qt/NoWheelComboBox.h

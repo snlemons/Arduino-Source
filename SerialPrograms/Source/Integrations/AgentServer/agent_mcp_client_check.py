@@ -3,6 +3,7 @@
 Starts SerialPrograms' agent test server (fake backend, no GUI, no devices),
 connects to it with the `mcp` package's Streamable HTTP client, and checks:
   - initialize, tools/list and list_programs,
+  - open_program and program_status, and their tool errors,
   - two tool calls at once,
   - a notification and a ping while a tool call is running,
   - a fresh session after the first one ends.
@@ -110,6 +111,35 @@ async def check_list_programs(session, label):
     return programs
 
 
+def text_of(result):
+    return " ".join(item.text for item in result.content if isinstance(item, types.TextContent))
+
+
+async def check_status_tool(session, tool, arguments, identifier):
+    result = await session.call_tool(tool, arguments)
+    check(not result.is_error, tool + " failed: " + text_of(result))
+    status = result.structured_content
+    check(status is not None and status["identifier"] == identifier, tool + ": wrong program: " + repr(status))
+    check(status["state"] == "stopped", tool + ": wrong state: " + repr(status))
+    for key in ("stats", "last_state_change"):
+        check(key in status, tool + ": no " + key + ": " + repr(status))
+
+
+async def check_tool_error(session, tool, arguments, expected):
+    result = await session.call_tool(tool, arguments)
+    check(result.is_error, tool + " should have failed: " + repr(result))
+    check(expected in text_of(result), tool + ": expected an error with " + repr(expected) + ", got: " + text_of(result))
+
+
+async def check_open_program(session, programs):
+    await check_tool_error(session, "program_status", {}, "no program is open")
+    identifier = programs[0]["identifier"]
+    await check_status_tool(session, "open_program", {"identifier": identifier}, identifier)
+    await check_status_tool(session, "program_status", {}, identifier)
+    await check_tool_error(session, "open_program", {"identifier": "NoSuchGame:NoSuchProgram"}, "unknown program identifier")
+    await check_status_tool(session, "program_status", {}, identifier)
+
+
 async def run_checks(url, token):
     http_client = create_mcp_http_client(headers={"Authorization": "Bearer " + token})
     async with http_client:
@@ -121,11 +151,15 @@ async def run_checks(url, token):
 
                 tools = await session.list_tools()
                 names = [tool.name for tool in tools.tools]
-                check("list_programs" in names, "tools/list has no list_programs: " + repr(names))
+                for name in ("list_programs", "open_program", "program_status"):
+                    check(name in names, "tools/list has no " + name + ": " + repr(names))
                 print("ok   tools/list: " + ", ".join(names))
 
                 programs = await check_list_programs(session, "list_programs")
                 print("ok   list_programs: " + str(len(programs)) + " programs")
+
+                await check_open_program(session, programs)
+                print("ok   open_program and program_status: " + programs[0]["identifier"])
 
                 started = time.monotonic()
                 first, second = await asyncio.gather(

@@ -122,6 +122,34 @@ void ProgramSelect::load_persistent_panel(){
     }
 }
 
+std::string ProgramSelect::open_program(const std::string& identifier){
+    if (m_locked){
+        return "the program list is locked while a program runs";
+    }
+    if (m_list_index_by_identifier.empty()){
+        for (size_t index = 0; index < m_lists.size(); index++){
+            for (const PanelEntry& entry : m_lists[index]->make_panels()){
+                if (entry.descriptor != nullptr){
+                    m_list_index_by_identifier.emplace(entry.descriptor->identifier(), index);
+                }
+            }
+        }
+    }
+    auto iter = m_list_index_by_identifier.find(identifier);
+    if (iter == m_list_index_by_identifier.end()){
+        return "unknown program identifier '" + identifier + "'";
+    }
+    const PanelListDescriptor& list = *m_lists[iter->second];
+    if (!list.enabled()){
+        return "program '" + identifier + "' is in the program list '" + list.name() + "', which is disabled";
+    }
+    change_list((int)iter->second);
+    if (!m_active_list->set_panel_by_identifier(identifier)){
+        return "unknown program identifier '" + identifier + "'";
+    }
+    return "";
+}
+
 void ProgramSelect::change_list(int index){
     if (m_active_index == index && m_active_list != nullptr){
         return;

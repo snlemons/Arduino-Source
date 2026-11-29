@@ -28,6 +28,10 @@ public:
 
     void set_panel(const std::string& panel_name);
 
+    //  Select and open the program with this identifier, as a click on it
+    //  does. Returns false if this list doesn't have it.
+    bool set_panel_by_identifier(const std::string& identifier);
+
 private:
     void handle_panel_clicked(const std::string& text);
 

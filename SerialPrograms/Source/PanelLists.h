@@ -30,6 +30,10 @@ public:
     // Load the panel specified in the persistent setting.
     void load_persistent_panel();
 
+    // Open a program as if the user had picked it: show its list, select it
+    // and load its panel. Returns "" on success, otherwise an error.
+    std::string open_program(const std::string& identifier);
+
     virtual QSize sizeHint() const override;
 
 private:
@@ -41,6 +45,10 @@ private:
 
     std::vector<std::unique_ptr<PanelListDescriptor>> m_lists;
     std::map<std::string, int> m_tab_map;
+
+    //  Program identifier -> index of the list it is in. Filled on the first
+    //  open_program() call.
+    std::map<std::string, size_t> m_list_index_by_identifier;
 
     QComboBox* m_dropdown;
 

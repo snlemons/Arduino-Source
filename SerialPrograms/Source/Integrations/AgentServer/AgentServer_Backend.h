@@ -5,7 +5,7 @@
  *  The narrow interface every agent tool is written against, and the single
  *  test seam of the Agent API:
  *  - Production: AgentServer_ProgramBackend.h, which goes through the app's
- *    program lists (and, in later tools, the program tracker and main window).
+ *    program lists and the program tracker (Integrations/ProgramTracker.h).
  *  - Tests: AgentServer_FakeBackend.h, with fake programs.
  *
  *  Tools (AgentServer_Tools.cpp) turn a tool call into calls on this interface
@@ -31,9 +31,12 @@
 #ifndef PokemonAutomation_AgentServer_Backend_H
 #define PokemonAutomation_AgentServer_Backend_H
 
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "Common/Cpp/Time.h"
+#include "CommonFramework/Globals.h"
 
 namespace PokemonAutomation{
 namespace AgentServer{
@@ -55,12 +58,32 @@ struct AgentProgramInfo{
 };
 
 
+//  The open program, as its panel shows it.
+struct AgentProgramStatus{
+    std::string identifier;
+    ProgramState state;
+    std::string stats;          //  the stats text the panel shows; may be empty
+    WallClock last_state_change;
+};
+
+
 class AgentBackend{
 public:
     virtual ~AgentBackend() = default;
 
     //  Every program the user can open from the program lists, in list order.
     virtual std::vector<AgentProgramInfo> list_programs() const = 0;
+
+    //  Opens the program's panel as if the user had picked it from the
+    //  program list, with its saved settings. Opening the program that is
+    //  already open keeps it as it is. "identifier" is one of list_programs().
+    //  Throws AgentToolError, and leaves the open panel as it is, while the
+    //  open program is running or stopping (program_busy_error()) or if the
+    //  panel can't be opened.
+    virtual void open_program(const std::string& identifier) = 0;
+
+    //  The open program, or nothing if no program is open.
+    virtual std::optional<AgentProgramStatus> program_status() const = 0;
 };
 
 

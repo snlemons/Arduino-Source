@@ -44,6 +44,8 @@ enum class ProgramState{
     RUNNING,
     STOPPING,
 };
+//  "not_ready", "stopped", "running" or "stopping".
+const char* program_state_name(ProgramState state);
 
 enum class FeedbackType{
     NONE,

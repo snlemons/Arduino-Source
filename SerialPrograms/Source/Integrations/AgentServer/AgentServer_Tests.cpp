@@ -12,6 +12,7 @@
 #include <set>
 #include <thread>
 #include "Common/Cpp/TestRunners/UnitTestDatabase.h"
+#include "Integrations/ProgramTracker.h"
 #include "AgentServer_ProgramBackend.h"
 #include "AgentServer_TestHarness.h"
 #include "AgentServer_Tests.h"
@@ -195,6 +196,181 @@ void test_list_programs_production_backend(Logger& logger, ThreadPool& thread_po
         }
     }
     test_check(found_bench_sit, "Bench Sit is not listed.");
+}
+
+
+const std::string BENCH_SIT = "PokemonLZA:ShinyHunt-BenchSit";
+const std::string BOX_SORTER = "PokemonLZA:BoxSorter";
+
+//  Calls a tool that must succeed; returns its structuredContent.
+json call_ok(McpTestClient& client, const std::string& tool, const json& arguments = json::object()){
+    json result = client.call_tool(tool, arguments);
+    test_check(!result["isError"].get<bool>(), tool + " failed: " + result.dump());
+    test_check(json::parse(result_text(result)) == result["structuredContent"], tool + ": the text content doesn't match structuredContent.");
+    return result["structuredContent"];
+}
+
+//  Calls a tool that must fail with an error containing `expected`.
+void call_fails(McpTestClient& client, const std::string& tool, const json& arguments, const std::string& expected){
+    json result = client.call_tool(tool, arguments);
+    test_check(result["isError"].get<bool>(), tool + " should have failed: " + result.dump());
+    test_check(result_text(result).find(expected) != std::string::npos, tool + ": expected an error with \"" + expected + "\", got: " + result_text(result));
+}
+
+//  A program status from open_program or program_status.
+void check_status(const json& status, const std::string& identifier, const std::string& state, const std::string& stats){
+    test_check(status["identifier"] == identifier, "Wrong program: " + status.dump());
+    test_check(status["state"] == state, "Wrong state: " + status.dump());
+    test_check(status["stats"] == stats, "Wrong stats: " + status.dump());
+    std::string time = status["last_state_change"].get<std::string>();
+    test_check(
+        time.size() == 24 && time[10] == 'T' && time[19] == '.' && time.back() == 'Z',
+        "last_state_change isn't a UTC time in milliseconds: " + time
+    );
+}
+
+
+//  open_program opens a known program, which then is the open program.
+void test_open_program(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+
+    check_status(call_ok(client, "open_program", {{"identifier", BENCH_SIT}}), BENCH_SIT, "stopped", "");
+    check_status(call_ok(client, "program_status"), BENCH_SIT, "stopped", "");
+    test_check(fixture.logger.contains("[AgentServer] Tool call: open_program {\"identifier\":\"" + BENCH_SIT + "\"}"), "The open was not logged.");
+
+    //  Opening the open program again keeps it as it is.
+    fixture.backend.set_program_stats("Sits: 3");
+    check_status(call_ok(client, "open_program", {{"identifier", BENCH_SIT}}), BENCH_SIT, "stopped", "Sits: 3");
+
+    //  Opening another program replaces it.
+    check_status(call_ok(client, "open_program", {{"identifier", BOX_SORTER}}), BOX_SORTER, "stopped", "");
+    check_status(call_ok(client, "program_status"), BOX_SORTER, "stopped", "");
+    test_check(fixture.backend.open_program_calls == 3, "The backend was not asked to open 3 times.");
+
+    //  The identifier is required.
+    call_fails(client, "open_program", json::object(), "identifier");
+}
+
+
+//  An unknown identifier is refused before the backend is asked; the open
+//  program stays open.
+void test_open_program_unknown(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+
+    call_fails(client, "open_program", {{"identifier", "NoSuchGame:NoSuchProgram"}}, "unknown program identifier 'NoSuchGame:NoSuchProgram'");
+    call_fails(client, "program_status", json::object(), "no program is open");
+
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+    call_fails(client, "open_program", {{"identifier", "bench sit"}}, "unknown program identifier 'bench sit'");
+    check_status(call_ok(client, "program_status"), BENCH_SIT, "stopped", "");
+    test_check(fixture.backend.open_program_calls == 1, "The backend was asked to open an unknown program.");
+}
+
+
+//  While the open program is running or stopping, opening another is refused
+//  and the open program stays open.
+void test_open_program_while_running(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+
+    fixture.backend.set_program_state(ProgramState::RUNNING);
+    call_fails(client, "open_program", {{"identifier", BOX_SORTER}}, "program '" + BENCH_SIT + "' is running; stop it first");
+    call_fails(client, "open_program", {{"identifier", BENCH_SIT}}, "program '" + BENCH_SIT + "' is running; stop it first");
+    check_status(call_ok(client, "program_status"), BENCH_SIT, "running", "");
+
+    fixture.backend.set_program_state(ProgramState::STOPPING);
+    call_fails(client, "open_program", {{"identifier", BOX_SORTER}}, "program '" + BENCH_SIT + "' is stopping; wait until it has stopped");
+    check_status(call_ok(client, "program_status"), BENCH_SIT, "stopping", "");
+
+    fixture.backend.set_program_state(ProgramState::STOPPED);
+    check_status(call_ok(client, "open_program", {{"identifier", BOX_SORTER}}), BOX_SORTER, "stopped", "");
+
+    //  A program that isn't ready yet doesn't block opening another.
+    fixture.backend.set_program_state(ProgramState::NOT_READY);
+    check_status(call_ok(client, "open_program", {{"identifier", BENCH_SIT}}), BENCH_SIT, "stopped", "");
+}
+
+
+//  program_status reports the open program's state, stats and last state
+//  change, and an error when no program is open.
+void test_program_status(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+
+    call_fails(client, "program_status", json::object(), "no program is open; open one with open_program");
+    call_fails(client, "program_status", {{"verbose", true}}, "unknown argument");
+
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+    std::string opened = call_ok(client, "program_status")["last_state_change"].get<std::string>();
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    fixture.backend.set_program_state(ProgramState::RUNNING);
+    fixture.backend.set_program_stats("Sits: 12, Shinies: 1");
+    json status = call_ok(client, "program_status");
+    check_status(status, BENCH_SIT, "running", "Sits: 12, Shinies: 1");
+    test_check(status["last_state_change"].get<std::string>() > opened, "last_state_change didn't move on: " + status.dump());
+}
+
+
+//  A program as the program tracker sees it.
+class TrackedTestProgram : public TrackableProgram{
+public:
+    TrackedTestProgram(std::string identifier, ProgramState state)
+        : m_identifier(std::move(identifier))
+        , m_state(state)
+        , m_id(ProgramTracker::instance().add_program(*this))
+    {}
+    ~TrackedTestProgram(){
+        ProgramTracker::instance().remove_program(m_id);
+    }
+    virtual const std::string& identifier() const override{ return m_identifier; }
+    virtual WallClock last_state_change() const override{ return m_created; }
+    virtual ProgramState current_state() const override{ return m_state; }
+    virtual std::string current_stats() const override{ return "Sits: 7"; }
+    virtual void async_start() override{}
+    virtual void async_stop() override{}
+
+private:
+    const std::string m_identifier;
+    const ProgramState m_state;
+    const WallClock m_created = current_time();
+    const uint64_t m_id;
+};
+
+
+//  The production backend, through the program tracker, without a main window
+//  (as in these tests): opening is refused clearly, and program_status shows
+//  the newest tracked program. Uses the tracker singleton, so it is one test.
+void test_open_program_production_backend(Logger& logger, ThreadPool& thread_pool){
+    CapturingLogger log(logger);
+    ProgramBackend backend;
+    AgentService service(log, thread_pool, backend);
+    start_on_free_port(service, AgentServiceFixture::default_config());
+
+    McpTestClient client(thread_pool, service.status().port, TEST_ACCESS_TOKEN);
+    client.initialize();
+    call_fails(client, "open_program", {{"identifier", BENCH_SIT}}, "the program list isn't shown");
+    call_fails(client, "open_program", {{"identifier", "NoSuchGame:NoSuchProgram"}}, "unknown program identifier");
+    call_fails(client, "program_status", json::object(), "no program is open");
+
+    {
+        TrackedTestProgram open(BENCH_SIT, ProgramState::RUNNING);
+        check_status(call_ok(client, "program_status"), BENCH_SIT, "running", "Sits: 7");
+        {
+            //  A panel replacing it: the new program is tracked first.
+            TrackedTestProgram opening(BOX_SORTER, ProgramState::STOPPED);
+            check_status(call_ok(client, "program_status"), BOX_SORTER, "stopped", "Sits: 7");
+        }
+        check_status(call_ok(client, "program_status"), BENCH_SIT, "running", "Sits: 7");
+    }
+    call_fails(client, "program_status", json::object(), "no program is open");
 }
 
 
@@ -436,6 +612,11 @@ void add_tests_AgentServer(UnitTestDatabase& database, ThreadPool& thread_pool){
     database.add<AgentServerTest>("AgentServer - MCP handshake and tool list", thread_pool, test_handshake_and_tool_list);
     database.add<AgentServerTest>("AgentServer - list_programs", thread_pool, test_list_programs);
     database.add<AgentServerTest>("AgentServer - list_programs with the app's program lists", thread_pool, test_list_programs_production_backend);
+    database.add<AgentServerTest>("AgentServer - open_program", thread_pool, test_open_program);
+    database.add<AgentServerTest>("AgentServer - open_program with an unknown identifier", thread_pool, test_open_program_unknown);
+    database.add<AgentServerTest>("AgentServer - open_program while a program runs", thread_pool, test_open_program_while_running);
+    database.add<AgentServerTest>("AgentServer - program_status", thread_pool, test_program_status);
+    database.add<AgentServerTest>("AgentServer - open_program and program_status without a main window", thread_pool, test_open_program_production_backend);
     database.add<AgentServerTest>("AgentServer - Bearer token required", thread_pool, test_bearer_token);
     database.add<AgentServerTest>("AgentServer - Host check and allow-list", thread_pool, test_host_check);
     database.add<AgentServerTest>("AgentServer - Origin check", thread_pool, test_origin_check);

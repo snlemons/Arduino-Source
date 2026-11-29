@@ -125,6 +125,16 @@ void PanelListWidget::set_panel(const std::string& panel_name){
     handle_panel_clicked(panel_name);
 }
 
+bool PanelListWidget::set_panel_by_identifier(const std::string& identifier){
+    for (const auto& item : m_panel_map){
+        if (item.second->identifier() == identifier){
+            set_panel(item.first);
+            return true;
+        }
+    }
+    return false;
+}
+
 
 
 

@@ -15,6 +15,7 @@
         "You are connected to SerialPrograms (Pokemon Automation), which runs automation programs on a real Nintendo Switch.",
         "",
         "- Call `list_programs` to see which programs exist. Programs are named by their `identifier`, e.g. \"PokemonLZA:ShinyHunt-BenchSit\".",
+        "- `open_program` opens one in SerialPrograms, as if the user had picked it, and `program_status` shows the open program's state and stats. Only one program is open at a time, and another can't be opened while it runs.",
         "- Never release, trade or delete Pokemon, and never save over anything, except as part of a program's own documented behavior.",
         "- Every tool call is shown to the user in SerialPrograms and written to its log."
     ],
@@ -24,6 +25,25 @@
             "name": "list_programs",
             "hosts": ["app"],
             "description": "List every program SerialPrograms offers, as shown in its program list: identifier (use it to refer to a program), display name, category (the game or group) and section (e.g. \"Shiny Hunting\"). Settings panels are not included.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+        },
+        {
+            "name": "open_program",
+            "hosts": ["app"],
+            "description": "Open a program in SerialPrograms, exactly as if the user had picked it from the program list: its panel replaces the open one and loads the program's saved settings (console, controller, capture card and options). Opening the program that is already open keeps it as it is. Refused while the open program is running or stopping, and while a modal dialog box or other nested event loop is open in SerialPrograms: you can't close it, so ask the user to close it, then try again. Returns the opened program's status, like program_status.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "identifier": {"type": "string", "description": "The program's identifier from list_programs, e.g. \"PokemonLZA:ShinyHunt-BenchSit\"."}
+                },
+                "required": ["identifier"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "program_status",
+            "hosts": ["app"],
+            "description": "The open program's status: identifier, state (\"stopped\", \"running\", \"stopping\" or \"not_ready\"), stats (the stats text its panel shows; empty before its first run) and last_state_change (UTC, e.g. \"2026-11-29T10:15:00.123Z\"). An error if no program is open.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
         }
     ]

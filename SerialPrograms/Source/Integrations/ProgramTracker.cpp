@@ -187,6 +187,131 @@ std::string ProgramTracker::stop_program(uint64_t program_id){
     program->async_stop();
     return "";
 }
+
+
+
+//  One open_program() call. Guarded by m_lock.
+struct ProgramTracker::OpenRequest{
+    bool started = false;       //  The GUI thread has begun opening the program.
+    bool abandoned = false;     //  The caller stopped waiting before it began.
+    bool done = false;
+    std::string error;
+};
+
+const std::string NESTED_EVENT_LOOP_ERROR =
+    "a modal dialog box or other nested event loop is open in SerialPrograms; ask the user to close it, then try again";
+
+std::string program_busy_error(const std::string& identifier, ProgramState state){
+    switch (state){
+    case ProgramState::RUNNING:
+        return "program '" + identifier + "' is running; stop it first";
+    case ProgramState::STOPPING:
+        return "program '" + identifier + "' is stopping; wait until it has stopped";
+    default:
+        return "";
+    }
+}
+
+
+std::string ProgramTracker::first_program_busy_error(){
+    for (const auto& item : m_programs){
+        const TrackableProgram& program = item.second->program;
+        std::string error = program_busy_error(program.identifier(), program.current_state());
+        if (!error.empty()){
+            return error;
+        }
+    }
+    return "";
+}
+
+std::string ProgramTracker::open_program(const std::string& identifier, std::chrono::milliseconds timeout){
+    std::string header = "open_program(" + identifier + ")";
+    std::string error = wait_for_open_program(identifier, timeout);
+    if (error.empty()){
+        global_logger_tagged().log("ProgramTracker::" + header, COLOR_BLUE);
+    }else{
+        global_logger_tagged().log("ProgramTracker::" + header + ": " + error, COLOR_RED);
+    }
+    return error;
+}
+std::string ProgramTracker::wait_for_open_program(const std::string& identifier, std::chrono::milliseconds timeout){
+    std::shared_ptr<OpenRequest> request = std::make_shared<OpenRequest>();
+
+    std::unique_lock<Mutex> lg(m_lock);
+    if (m_program_list == nullptr){
+        return "programs can't be opened now: the program list isn't shown (SerialPrograms is starting or closing)";
+    }
+    if (std::this_thread::get_id() == m_gui_thread){
+        //  Waiting here would hold up the GUI thread, which opens the program.
+        return "open_program() can't be called on the GUI thread";
+    }
+    std::string error = first_program_busy_error();
+    if (!error.empty()){
+        return error;
+    }
+
+    //  m_lock keeps the program list alive while this posts to it:
+    //  set_program_list() takes the lock.
+    m_program_list->post_to_gui_thread([this, request, identifier]{
+        run_open_request(*request, identifier);
+    });
+    m_open_cv.wait_for(lg, timeout, [&]{
+        return request->done || m_program_list == nullptr;
+    });
+
+    if (request->done){
+        return request->error;
+    }
+    std::string waited = std::to_string(std::chrono::duration_cast<std::chrono::seconds>(timeout).count()) + " s";
+    if (request->started){
+        return "SerialPrograms hasn't finished opening program '" + identifier + "' after " + waited +
+            "; check with program_status whether it opened";
+    }
+    request->abandoned = true;
+    if (m_program_list == nullptr){
+        return "SerialPrograms is closing; program '" + identifier + "' was not opened";
+    }
+    //  The GUI thread didn't get to the request: it is held up, most likely
+    //  by a nested event loop that doesn't run queued calls.
+    return "program '" + identifier + "' was not opened within " + waited + ": " + NESTED_EVENT_LOOP_ERROR;
+}
+void ProgramTracker::run_open_request(OpenRequest& request, const std::string& identifier){
+    TrackableProgramList* program_list;
+    std::string error;
+    {
+        std::lock_guard<Mutex> lg(m_lock);
+        if (request.abandoned){
+            return;
+        }
+        request.started = true;
+        program_list = m_program_list;
+        error = first_program_busy_error();
+    }
+    if (program_list == nullptr){
+        error = "SerialPrograms is closing";
+    }else if (error.empty()){
+        //  Without m_lock: opening and closing panels adds and removes
+        //  programs. The program list can't go away meanwhile: it is only
+        //  removed on this (the GUI) thread.
+        error = program_list->open_program(identifier);
+    }
+    {
+        std::lock_guard<Mutex> lg(m_lock);
+        request.done = true;
+        request.error = std::move(error);
+    }
+    m_open_cv.notify_all();
+}
+void ProgramTracker::set_program_list(TrackableProgramList* program_list){
+    {
+        std::lock_guard<Mutex> lg(m_lock);
+        m_program_list = program_list;
+        m_gui_thread = program_list == nullptr ? std::thread::id() : std::this_thread::get_id();
+    }
+    m_open_cv.notify_all();
+}
+
+
 std::string ProgramTracker::run_controller_command(
     uint64_t console_id, uint64_t controller_index,
     Milliseconds duration,

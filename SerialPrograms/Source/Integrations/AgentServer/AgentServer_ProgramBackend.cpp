@@ -4,7 +4,10 @@
  *
  */
 
+#include <chrono>
+#include <map>
 #include "CommonFramework/Panels/OptionsPanel.h"
+#include "Integrations/ProgramTracker.h"
 #include "AllPanelLists.h"
 #include "AgentServer_ProgramBackend.h"
 
@@ -14,6 +17,11 @@ namespace AgentServer{
 
 
 namespace{
+
+//  How long open_program waits for the GUI thread to open the panel. Opening
+//  one takes well under a second; the GUI thread can be held up by a dialog
+//  box the user has open.
+const std::chrono::seconds OPEN_PROGRAM_TIMEOUT(30);
 
 //  "---- Shiny Hunting ----" -> "Shiny Hunting"
 std::string heading_text(const std::string& display_name){
@@ -60,6 +68,28 @@ ProgramBackend::ProgramBackend()
 
 std::vector<AgentProgramInfo> ProgramBackend::list_programs() const{
     return m_programs;
+}
+
+void ProgramBackend::open_program(const std::string& identifier){
+    std::string error = ProgramTracker::instance().open_program(identifier, OPEN_PROGRAM_TIMEOUT);
+    if (!error.empty()){
+        throw AgentToolError(error);
+    }
+}
+
+std::optional<AgentProgramStatus> ProgramBackend::program_status() const{
+    //  The main window has one panel open, so normally one program is
+    //  tracked. While a panel replaces another, both are: the new panel's
+    //  program is made, and so tracked, before the old panel is closed
+    //  (PanelListWidget::handle_panel_clicked(), then MainWindow::load_panel()).
+    //  The tracker's ids only rise, so the highest id, the last entry, is the
+    //  program that is open or about to be.
+    std::map<uint64_t, ProgramTrackingState> programs = ProgramTracker::instance().all_programs();
+    if (programs.empty()){
+        return std::nullopt;
+    }
+    const ProgramTrackingState& program = programs.rbegin()->second;
+    return AgentProgramStatus{program.program_name, program.state, program.stats, program.last_state_change};
 }
 
 
