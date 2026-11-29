@@ -9,11 +9,13 @@
  *  lifecycle events.
  *
  *  Design notes:
- *  - One connection at a time: while a client is connected, additional
- *    clients are rejected ("on_connect_rejected").
- *  - Requests are processed strictly in order. Bytes of a pipelined
- *    request simply wait in the buffer until the previous response has
- *    been sent.
+ *  - One connection at a time by default: while a client is connected,
+ *    additional clients are rejected ("on_connect_rejected").
+ *    Implementations may allow more (see HttpServer's "max_connections").
+ *  - Requests on a connection are processed strictly in order. Bytes of a
+ *    pipelined request simply wait in the buffer until the previous
+ *    response has been sent. Requests on different connections are
+ *    handled concurrently, so the handler must then be thread-safe.
  *  - The "Handler" may block for a long time; it runs on a thread from
  *    the implementation's thread pool. Poll
  *    "HandlerContext::connection_alive()" between long-running steps to
@@ -29,7 +31,7 @@
  *    callback.
  *  - "start()" and "stop()" are not thread-safe with each other: do not
  *    call them concurrently from different threads.
- *  - Implementations keep an accept thread and a per-connection thread
+ *  - Implementations keep an accept thread and per-connection threads
  *    alive for as long as they run, so the thread pool they use should be
  *    an unlimited, long-lived one (for example
  *    "GlobalThreadPools::unlimited_normal()").
@@ -113,11 +115,12 @@ public:
         //  Called when a client connects.
         virtual void on_connect(){}
 
-        //  Called when a second client tries to connect while one is
-        //  already connected; that client is immediately closed.
+        //  Called when a client tries to connect while as many clients as
+        //  the server allows are connected; that client is immediately
+        //  closed.
         virtual void on_connect_rejected(){}
 
-        //  Called when the client disconnects (a server-side "stop()" does
+        //  Called when a client disconnects (a server-side "stop()" does
         //  not report a disconnect).
         virtual void on_disconnect(const std::string& error_message){}
     };
@@ -141,7 +144,7 @@ public:
     virtual void start(const std::string& address, uint16_t port, Handler handler) = 0;
 
     //  Stops the server and blocks until it is fully down: the active
-    //  connection is closed, the in-flight handler (if any) is waited
+    //  connections are closed, the in-flight handlers (if any) are waited
     //  for, and the transport's worker threads are joined. Afterwards
     //  "start()" can be called again.
     virtual void stop() = 0;

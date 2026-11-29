@@ -146,7 +146,7 @@ void ServerSocketConnection_WinSocket::thread_loop(){
         return;
     }
 
-    m_server->report_connect();
+    m_server->report_connect(this);
 
     constexpr size_t BUFFER_SIZE = 4096;
     char buffer[BUFFER_SIZE];
@@ -163,7 +163,7 @@ void ServerSocketConnection_WinSocket::thread_loop(){
             //  The application may have closed the connection while we
             //  were reading: only dispatch the data if it is still open.
             if (m_open.load(std::memory_order_relaxed)){
-                m_server->report_receive(buffer, (size_t)bytes);
+                m_server->report_receive(this, buffer, (size_t)bytes);
             }
             continue;
         }
@@ -203,7 +203,7 @@ void ServerSocketConnection_WinSocket::thread_loop(){
         finish_socket_close(owned, app_close);
     }
     if (!app_close){
-        m_server->report_disconnect(error);
+        m_server->report_disconnect(this, error);
     }
 }
 
@@ -225,8 +225,9 @@ void ServerSocket_WinSocket::ensure_wsa_started(){
     });
 }
 
-ServerSocket_WinSocket::ServerSocket_WinSocket(ThreadPool& thread_pool)
+ServerSocket_WinSocket::ServerSocket_WinSocket(ThreadPool& thread_pool, size_t max_connections)
     : m_thread_pool(thread_pool)
+    , m_max_connections(max_connections == 0 ? 1 : max_connections)
 {}
 
 void ServerSocket_WinSocket::start(const std::string& address, uint16_t port){
@@ -311,34 +312,44 @@ void ServerSocket_WinSocket::close_and_wait() noexcept{
         return;
     }
 
-    //  Close the active connection first: it makes its connection thread
-    //  stop, so the join below cannot wait forever. The connection object
-    //  itself outlives the server (the listeners keep their references);
-    //  it only becomes inert.
-    ConnectionPtr active;
+    //  Close the connections first: it makes their connection threads
+    //  stop, so the joins below cannot wait forever. The connection
+    //  objects themselves outlive the server (the listeners keep their
+    //  references); they only become inert.
+    std::vector<ConnectionPtr> connections;
     {
         std::lock_guard<Mutex> lg(m_lock);
-        active = m_active;
+        connections = m_connections;
     }
-    if (active){
-        active->close();
+    for (const ConnectionPtr& connection : connections){
+        connection->close();
     }
 
     AsyncTask accept_thread;
     accept_thread = std::move(m_accept_thread);
 
     //  The threads notice the new state within a few milliseconds and
-    //  close their own sockets.
+    //  close their own sockets. Once the accept thread has exited, no
+    //  connection is added any more.
     accept_thread.wait_and_ignore_exceptions();
-    if (active){
-        //  Join the connection thread before dropping m_active: the slot
-        //  is what keeps the connection alive while its thread runs.
-        std::static_pointer_cast<ServerSocketConnection_WinSocket>(active)->wait_thread();
+    {
+        std::lock_guard<Mutex> lg(m_lock);
+        connections = m_connections;
+    }
+    for (const ConnectionPtr& connection : connections){
+        //  Join each connection thread before dropping its entry: the
+        //  entry is what keeps the connection alive while its thread runs.
+        connection->close();
+        std::static_pointer_cast<ServerSocketConnection_WinSocket>(connection)->wait_thread();
     }
 
     {
         std::lock_guard<Mutex> lg(m_lock);
-        m_active = ConnectionPtr();
+        for (const ConnectionPtr& connection : m_connections){
+            std::static_pointer_cast<ServerSocketConnection_WinSocket>(connection)->m_counted = false;
+        }
+        m_connections.clear();
+        m_open_connections = 0;
         m_state.store(State::NOT_RUNNING, std::memory_order_release);
         m_task_alive = false;
         m_closing = 0;
@@ -426,22 +437,23 @@ void ServerSocket_WinSocket::accept_thread_loop(std::string address, uint16_t po
                 break;
             }
             listen = m_listen;
-            //  Housekeeping: a previous connection that released the
-            //  state (LISTENING) may not have returned from its thread
-            //  yet. The slot anchors the connection's lifetime while its
-            //  thread runs, so join the thread and drop the slot before
-            //  accepting a new client.
-            if (state == State::LISTENING && m_active){
-                old = m_active;
+            //  Housekeeping: a connection that is no longer counted as
+            //  open may not have returned from its thread yet. Its entry
+            //  anchors the connection's lifetime while its thread runs, so
+            //  join the thread and drop the entry before accepting a new
+            //  client.
+            for (const ConnectionPtr& connection : m_connections){
+                if (!std::static_pointer_cast<ServerSocketConnection_WinSocket>(connection)->m_counted){
+                    old = connection;
+                    break;
+                }
             }
         }
         if (old){
             std::static_pointer_cast<ServerSocketConnection_WinSocket>(old)->wait_thread();
             {
                 std::lock_guard<Mutex> lg(m_lock);
-                if (m_active.get() == old.get()){
-                    m_active = ConnectionPtr();
-                }
+                std::erase(m_connections, old);
             }
             continue;
         }
@@ -484,14 +496,13 @@ void ServerSocket_WinSocket::accept_thread_loop(std::string address, uint16_t po
         }
 
         if (rejected){
-            //  A connection is already active: reject this client.
+            //  As many connections as allowed are open: reject this client.
             ::closesocket(client_socket);
             m_listeners.run_method(&Listener::on_connect_rejected);
             continue;
         }
 
-        //  The state is LISTENING, so the housekeeping above has already
-        //  joined the previous thread and cleared the slot.
+        //  The state is LISTENING, so there is room for this connection.
         u_long client_non_blocking = 1;
         ioctlsocket(client_socket, FIONBIO, &client_non_blocking);
         //  Plain "new" + wrap, not make_shared: the constructor is
@@ -513,13 +524,17 @@ void ServerSocket_WinSocket::accept_thread_loop(std::string address, uint16_t po
                 }
                 break;
             }
-            m_active = conn;
-            m_state.store(State::CONNECTED, std::memory_order_release);
+            m_connections.push_back(conn);
+            conn->m_counted = true;
+            m_open_connections++;
+            if (m_open_connections >= m_max_connections){
+                m_state.store(State::CONNECTED, std::memory_order_release);
+            }
         }
         try{
-            //  The thread captures "this" raw: m_active (set above, and
-            //  dropped only after the thread is joined) keeps the
-            //  connection alive for the whole thread.
+            //  The thread captures "this" raw: the m_connections entry (set
+            //  above, and dropped only after the thread is joined) keeps
+            //  the connection alive for the whole thread.
             conn->start_thread(m_thread_pool);
         }catch (...){
             //  The connection thread could not be started. Drop this
@@ -527,10 +542,14 @@ void ServerSocket_WinSocket::accept_thread_loop(std::string address, uint16_t po
             //  in the meantime.
             {
                 std::lock_guard<Mutex> lg(m_lock);
-                if (m_state.load(std::memory_order_relaxed) == State::CONNECTED){
-                    m_active = ConnectionPtr();
-                    m_state.store(State::LISTENING, std::memory_order_release);
+                if (conn->m_counted){
+                    conn->m_counted = false;
+                    m_open_connections--;
+                    if (m_state.load(std::memory_order_relaxed) == State::CONNECTED){
+                        m_state.store(State::LISTENING, std::memory_order_release);
+                    }
                 }
+                std::erase(m_connections, ConnectionPtr(conn));
             }
             conn->mark_closed();
             const SOCKET owned = conn->take_fd();
@@ -551,25 +570,35 @@ void ServerSocket_WinSocket::accept_thread_loop(std::string address, uint16_t po
     }
 }
 
-void ServerSocket_WinSocket::report_connect(){
-    //  m_active is still this connection for the whole life of its
-    //  thread (the server drops it only after joining the thread), so
-    //  reading the slot under m_lock finds it.
-    ConnectionPtr conn = active_connection();
+AbstractServerSocket::ConnectionPtr ServerSocket_WinSocket::find_connection(ServerSocketConnection_WinSocket* self){
+    //  The entry stays in m_connections for the whole life of the
+    //  connection's thread (the server drops it only after joining the
+    //  thread), so the lookup under m_lock finds it.
+    std::lock_guard<Mutex> lg(m_lock);
+    for (const ConnectionPtr& connection : m_connections){
+        if (connection.get() == self){
+            return connection;
+        }
+    }
+    return ConnectionPtr();
+}
+
+void ServerSocket_WinSocket::report_connect(ServerSocketConnection_WinSocket* self){
+    ConnectionPtr conn = find_connection(self);
     if (conn){
         m_listeners.run_method(&Listener::on_connect, conn);
     }
 }
 
-void ServerSocket_WinSocket::report_receive(const void* data, size_t bytes){
-    ConnectionPtr conn = active_connection();
+void ServerSocket_WinSocket::report_receive(ServerSocketConnection_WinSocket* self, const void* data, size_t bytes){
+    ConnectionPtr conn = find_connection(self);
     if (conn){
         m_listeners.run_method(&Listener::on_receive_data, conn, data, bytes);
     }
 }
 
-void ServerSocket_WinSocket::report_disconnect(const std::string& error){
-    ConnectionPtr conn = active_connection();
+void ServerSocket_WinSocket::report_disconnect(ServerSocketConnection_WinSocket* self, const std::string& error){
+    ConnectionPtr conn = find_connection(self);
     if (conn){
         m_listeners.run_method(&Listener::on_disconnect, conn, error);
     }
@@ -577,14 +606,17 @@ void ServerSocket_WinSocket::report_disconnect(const std::string& error){
 
 void ServerSocket_WinSocket::release_connection(ServerSocketConnection_WinSocket* self){
     std::lock_guard<Mutex> lg(m_lock);
-    if (m_state.load(std::memory_order_relaxed) == State::CONNECTED
-        && m_active.get() == self
-    ){
+    if (!self->m_counted){
+        return;
+    }
+    self->m_counted = false;
+    m_open_connections--;
+    if (m_state.load(std::memory_order_relaxed) == State::CONNECTED){
         m_state.store(State::LISTENING, std::memory_order_release);
     }
-    //  The m_active slot stays: it anchors the connection's lifetime
-    //  while its thread runs. The server drops it only after it has
-    //  joined the thread (a replacement or a teardown).
+    //  The m_connections entry stays: it anchors the connection's
+    //  lifetime while its thread runs. The server drops it only after it
+    //  has joined the thread (housekeeping or a teardown).
 }
 
 

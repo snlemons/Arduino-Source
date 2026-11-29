@@ -6,7 +6,8 @@
  *
  *  One worker thread (from the thread pool) runs the accept loop for the
  *  whole lifetime of the server, and one worker thread per accepted
- *  connection. Each accepted client becomes a
+ *  connection. It serves up to "max_connections" connections at once (one
+ *  by default) and rejects clients beyond that. Each accepted client becomes a
  *  ServerSocketConnection_POSIX object, which owns the socket's I/O
  *  (send()/close()) and outlives the server as an inert object.
  *
@@ -18,6 +19,7 @@
 #include <atomic>
 #include <memory>
 #include <string>
+#include <vector>
 #include "Common/Cpp/Concurrency/AsyncTask.h"
 #include "Common/Cpp/Concurrency/ConditionVariable.h"
 #include "Common/Cpp/Concurrency/Mutex.h"
@@ -60,21 +62,22 @@ private:
     //  The connection's own thread (dispatched by the server's accept
     //  loop via start_thread()): reports the connection to the listeners,
     //  reads until the peer or the application closes it, and hands the
-    //  state back. The server's bookkeeping (m_active/m_state) is reached
-    //  through the server's report_*()/release_connection() methods; the
-    //  report methods read m_active themselves, so this method only ever
-    //  references "this" - which is safe, because the server drops its
-    //  m_active reference only after it has joined this thread.
+    //  state back. The server's bookkeeping (m_connections/m_state) is
+    //  reached through the server's report_*()/release_connection()
+    //  methods, which find this connection in m_connections, so this
+    //  method only ever references "this" - which is safe, because the
+    //  server drops its m_connections reference only after it has joined
+    //  this thread.
     void thread_loop();
 
     //  Dispatches the thread. The server calls this exactly once, right
-    //  after it has published the connection in m_active (which is what
+    //  after it has published the connection in m_connections (which is what
     //  keeps the object alive while thread_loop() runs). Defined in the
     //  .cpp: it needs the complete ThreadPool type.
     void start_thread(ThreadPool& thread_pool);
     //  Joins the thread. The server calls this before it drops its
-    //  m_active reference - to replace the slot or to tear down - because
-    //  m_active is what keeps the object alive while thread_loop() runs.
+    //  m_connections reference - to reap the connection or to tear down -
+    //  because that is what keeps the object alive while thread_loop() runs.
     void wait_thread(){
         m_thread.wait_and_ignore_exceptions();
     }
@@ -108,7 +111,7 @@ private:
     std::atomic<int> m_client;
     //  The task running thread_loop() (empty if the dispatch failed). It
     //  lives in the connection rather than the server, so the server's
-    //  only handle to the connection is m_active.
+    //  only handle to the connection is its m_connections entry.
     AsyncTask m_thread;
     std::atomic<bool> m_open{true};
     std::atomic<bool> m_close_requested{false};
@@ -116,13 +119,19 @@ private:
     //  interleave their bytes on the wire. close()/mark_closed() do not
     //  take it, so a slow send can never block the close.
     Mutex m_send_lock;
+    //  Counted among the server's open connections: set on accept, cleared
+    //  by release_connection(). Guarded by the server's m_lock.
+    bool m_counted = false;
 };
 
 
 
 class ServerSocket_POSIX final : public AbstractServerSocket{
 public:
-    ServerSocket_POSIX(ThreadPool& thread_pool);
+    //  "max_connections" connections are served at once; a client that
+    //  connects while that many are open is rejected. With the default of
+    //  1, one connection is served at a time.
+    ServerSocket_POSIX(ThreadPool& thread_pool, size_t max_connections = 1);
 
     virtual ~ServerSocket_POSIX(){
         close_and_wait();
@@ -130,15 +139,16 @@ public:
 
     virtual void start(const std::string& address, uint16_t port) override;
 
+    //  With several connections, the most recently accepted one.
     virtual ConnectionPtr active_connection() override{
         std::lock_guard<Mutex> lg(m_lock);
-        return m_active;
+        return m_connections.empty() ? ConnectionPtr() : m_connections.back();
     }
 
 
 private:
-    //  Stops the server: it stops accepting new connections, closes the
-    //  active connection, and returns the server to State::NOT_RUNNING so
+    //  Stops the server: it stops accepting new connections, closes every
+    //  connection, and returns the server to State::NOT_RUNNING so
     //  the object is fully torn down. It blocks until the worker threads
     //  have exited, so it is private and only called by the destructor.
     void close_and_wait() noexcept;
@@ -147,21 +157,21 @@ private:
 
     //  Called from a connection's thread (its thread_loop()); the
     //  connection does the I/O, the server does the listener dispatch
-    //  and the state bookkeeping. They read the connection from m_active
-    //  (which is still the calling connection for the whole life of the
-    //  thread).
-    void report_connect();
-    void report_receive(const void* data, size_t bytes);
-    void report_disconnect(const std::string& error);
-    //  If "self" is still the active connection, hand its CONNECTED
-    //  state back to the server. Called by the connection thread at
-    //  exit, and by close() before the close becomes visible to the
-    //  peer - a client reconnecting after it observes the close must
-    //  not be rejected by a state that is still winding down. No-op
-    //  otherwise (including for a connection that has already been
-    //  replaced). The m_active slot is kept either way: it anchors the
+    //  and the state bookkeeping. They look "self" up in m_connections
+    //  (where it stays for the whole life of its thread).
+    void report_connect(ServerSocketConnection_POSIX* self);
+    void report_receive(ServerSocketConnection_POSIX* self, const void* data, size_t bytes);
+    void report_disconnect(ServerSocketConnection_POSIX* self, const std::string& error);
+    //  "self"'s entry in m_connections, or nullptr.
+    ConnectionPtr find_connection(ServerSocketConnection_POSIX* self);
+    //  If "self" still counts as open, stop counting it, which frees its
+    //  place for a new client. Called by the connection thread at exit,
+    //  and by close() before the close becomes visible to the peer - a
+    //  client reconnecting after it observes the close must not be
+    //  rejected by a state that is still winding down. No-op otherwise.
+    //  The m_connections entry is kept either way: it anchors the
     //  connection's lifetime while its thread runs, and the server drops
-    //  the slot only after it has joined that thread.
+    //  it only after it has joined that thread.
     void release_connection(ServerSocketConnection_POSIX* self);
 
     //  A start attempt failed (or the server was torn down while the task
@@ -176,6 +186,8 @@ private:
 
     //  The backend's internal state machine; not part of the application
     //  API (the listeners and active_connection() are the observables).
+    //  CONNECTED: m_max_connections connections are open, so new clients
+    //  are rejected.
     enum class State{
         NOT_RUNNING,
         LISTENING,
@@ -204,10 +216,16 @@ private:
 
     int m_listen = -1;
 
-    //  The connection currently being served, or empty. The server keeps
-    //  its reference for the connection's life; listeners keep their own,
-    //  so the connection object outlives the server (inert).
-    ConnectionPtr m_active;
+    const size_t m_max_connections;
+    //  The connections whose threads may still be running: the open ones,
+    //  and closed ones whose threads have not been joined yet. The server
+    //  keeps its reference until it has joined a connection's thread;
+    //  listeners keep their own, so a connection object outlives the
+    //  server (inert).
+    std::vector<ConnectionPtr> m_connections;
+    //  The number of entries in m_connections that are still counted as
+    //  open (m_counted).
+    size_t m_open_connections = 0;
 
     //  The start() task: the one live task plus, after a failed attempt,
     //  that attempt's finished task until the next start() replaces it.

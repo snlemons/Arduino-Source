@@ -1588,6 +1588,98 @@ public:
 
 
 
+//  With max_connections = 2, a second client is served while the first
+//  one's handler is still running, a third client is rejected while both
+//  are connected, and the first client still gets its response.
+class Test_Http2_ConcurrentConnections : public TestHttpServer{
+public:
+    using TestHttpServer::TestHttpServer;
+
+    virtual UnitTestResult run(Logger& logger, CancellableScope& scope) const override{
+        TestServerListener server_listener;
+        HttpServer server(m_thread_pool, 2);
+        server.add_listener(server_listener);
+
+        HandlerGate gate;
+        std::atomic<bool> slow_started{false};
+        auto handler = [&gate, &slow_started](const HttpServer::Request& request, HttpServer::Response& response, HttpServer::HandlerContext&){
+            if (request.path == "/slow"){
+                slow_started = true;
+                gate.started.notify();
+                gate.wait_for_release(HTTP_TEST_WAIT);
+            }
+            response.status = 200;
+            response.body = request.path;
+        };
+
+        uint16_t port;
+        if (!start_server(server, server_listener, handler, port)){
+            return "Failed to start the server";
+        }
+
+        const std::string slow_expected =
+            "HTTP/1.1 200 OK\r\n"
+            "Content-Length: 5\r\n"
+            "Connection: keep-alive\r\n"
+            "\r\n"
+            "/slow";
+        const std::string fast_expected =
+            "HTTP/1.1 200 OK\r\n"
+            "Content-Length: 5\r\n"
+            "Connection: keep-alive\r\n"
+            "\r\n"
+            "/fast";
+
+        std::string error;
+        {
+            TestClient slow(m_thread_pool);
+            TestClient fast(m_thread_pool);
+            if (!slow.connect(port)){
+                error = "The first client did not connect";
+            }else if (!slow.send_all("GET /slow HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")){
+                error = "The first client did not send its request";
+            }else if (!gate.started.wait_for(
+                HTTP_TEST_WAIT,
+                [&slow_started]{ return slow_started.load(); }
+            )){
+                error = "The first handler did not start";
+            }else if (!fast.connect(port)){
+                error = "The second client did not connect";
+            }else if (!fast.send_all("GET /fast HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")){
+                error = "The second client did not send its request";
+            }else if (!fast.wait_for_bytes(fast_expected.size()) || fast.received_snapshot() != fast_expected){
+                error = "The second client was not served while the first handler ran:\n" + fast.received_snapshot();
+            }else if (server_listener.rejected.load() != 0){
+                error = "A client was rejected below the connection limit";
+            }else{
+                TestClient third(m_thread_pool);
+                third.connect(port);    //  May complete at the TCP level; the server closes it.
+                if (!server_listener.waiter.wait_for(
+                    HTTP_TEST_WAIT,
+                    [&server_listener]{ return server_listener.rejected.load() >= 1; }
+                )){
+                    error = "A third client was not rejected at the connection limit";
+                }
+            }
+
+            gate.release();
+            if (error.empty() &&
+                (!slow.wait_for_bytes(slow_expected.size()) || slow.received_snapshot() != slow_expected)
+            ){
+                error = "The first client did not get its response:\n" + slow.received_snapshot();
+            }
+        }
+
+        gate.release();
+        server.stop();
+        if (!error.empty()){
+            return error;
+        }
+        return true;
+    }
+};
+
+
 } // anonymous namespace
 
 
@@ -1630,6 +1722,9 @@ void add_tests_HttpServer(UnitTestDatabase& database, ThreadPool& thread_pool){
     );
     database.add<Test_Http2_RejectSecondClient>(
         thread_pool, "HttpServer - A second client is rejected"
+    );
+    database.add<Test_Http2_ConcurrentConnections>(
+        thread_pool, "HttpServer - max_connections = 2 serves two clients at once"
     );
     database.add<Test_Http2_Http10>(
         thread_pool, "HttpServer - HTTP/1.0 requests are not kept alive"
