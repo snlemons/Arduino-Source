@@ -186,6 +186,7 @@ public:
     }
 
     virtual std::optional<AgentProgramStatus> program_status() const override{
+        program_status_calls++;
         std::lock_guard<Mutex> lg(m_lock);
         return m_open;
     }
@@ -301,6 +302,7 @@ private:
 
 public:
     mutable std::atomic<size_t> list_programs_calls{0};
+    mutable std::atomic<size_t> program_status_calls{0};
     std::atomic<size_t> open_program_calls{0};
     std::atomic<size_t> start_program_calls{0};
     std::atomic<size_t> stop_program_calls{0};

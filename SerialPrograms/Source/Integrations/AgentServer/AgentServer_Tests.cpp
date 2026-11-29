@@ -354,7 +354,10 @@ public:
     virtual const std::string& identifier() const override{ return m_identifier; }
     virtual WallClock last_state_change() const override{ return m_last_state_change.load(); }
     virtual ProgramState current_state() const override{ return m_state.load(); }
-    virtual std::string current_stats() const override{ return "Sits: 7"; }
+    virtual std::string current_stats() const override{
+        status_reads++;     //  the tracker reads every field of a status
+        return "Sits: 7";
+    }
     virtual std::optional<ProgramStop> last_stop() const override{ return std::nullopt; }
     virtual std::string async_start() override{
         start_calls++;
@@ -381,6 +384,7 @@ public:
     std::atomic<bool> hold_stop{false};     //  async_stop() waits while it is true
     std::atomic<size_t> start_calls{0};
     std::atomic<size_t> stop_calls{0};
+    mutable std::atomic<size_t> status_reads{0};
     //  Not reached: the tests have no GUI thread to read or change them on.
     virtual JsonValue current_options() const override{ return JsonValue(); }
     virtual std::string set_options(const JsonObject&, std::vector<std::string>&) override{
@@ -707,6 +711,23 @@ AsyncTask after_delay(ThreadPool& thread_pool, std::chrono::milliseconds delay, 
     });
 }
 
+//  Runs "action" on the pool once "reads" (a count of reads of the program's
+//  status) goes up, e.g. to change the program's state after a
+//  wait_for_program call has read it, however long the call waited in the
+//  server's queue. Call it just before the call.
+AsyncTask after_status_read(ThreadPool& thread_pool, const std::atomic<size_t>& reads, std::function<void()> action){
+    size_t before = reads.load();
+    return thread_pool.dispatch_now_blocking([&reads, before, action = std::move(action)]{
+        //  Bounded, so a call that never reads the status fails the test
+        //  instead of hanging it.
+        WallClock give_up = current_time() + std::chrono::seconds(30);
+        while (reads.load() == before && current_time() < give_up){
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        action();
+    });
+}
+
 double seconds_since(WallClock start){
     return std::chrono::duration<double>(current_time() - start).count();
 }
@@ -792,7 +813,7 @@ void test_wait_for_program_change(Logger& logger, ThreadPool& thread_pool){
     call_ok(client, "start_program");
 
     WallClock start = current_time();
-    AsyncTask shiny = after_delay(thread_pool, std::chrono::milliseconds(200), [&]{
+    AsyncTask shiny = after_status_read(thread_pool, fixture.backend.program_status_calls, [&]{
         fixture.backend.set_program_stats("Sits: 40, Shinies: 1");
         fixture.backend.end_program_run(ProgramStopReason::FINISHED, "Found a shiny!");
     });
@@ -811,7 +832,7 @@ void test_wait_for_program_change(Logger& logger, ThreadPool& thread_pool){
 
     //  An error ends the next run.
     call_ok(client, "start_program");
-    AsyncTask error = after_delay(thread_pool, std::chrono::milliseconds(200), [&]{
+    AsyncTask error = after_status_read(thread_pool, fixture.backend.program_status_calls, [&]{
         fixture.backend.end_program_run(ProgramStopReason::PROGRAM_ERROR, "The console is not responding.");
     });
     result = call_ok(client, "wait_for_program", {{"timeout_s", 30}});
@@ -820,7 +841,7 @@ void test_wait_for_program_change(Logger& logger, ThreadPool& thread_pool){
     check_last_stop(result, "error", "The console is not responding.");
 
     //  The user starting it from the GUI is a change too.
-    AsyncTask user_start = after_delay(thread_pool, std::chrono::milliseconds(200), [&]{
+    AsyncTask user_start = after_status_read(thread_pool, fixture.backend.program_status_calls, [&]{
         fixture.backend.set_program_state(ProgramState::RUNNING);
     });
     result = call_ok(client, "wait_for_program", {{"timeout_s", 30}});
@@ -869,7 +890,7 @@ void test_wait_for_program_clamped(Logger& logger, ThreadPool& thread_pool){
     call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
     call_ok(client, "start_program");
 
-    AsyncTask stop = after_delay(thread_pool, std::chrono::milliseconds(200), [&]{
+    AsyncTask stop = after_status_read(thread_pool, fixture.backend.program_status_calls, [&]{
         fixture.backend.end_program_run(ProgramStopReason::FINISHED, "");
     });
     json result = call_ok(client, "wait_for_program", {{"timeout_s", 100000}});
@@ -888,7 +909,7 @@ void test_wait_for_program_clamped(Logger& logger, ThreadPool& thread_pool){
 
     //  At the cap, nothing is clamped.
     call_ok(client, "start_program");
-    AsyncTask stop_again = after_delay(thread_pool, std::chrono::milliseconds(200), [&]{
+    AsyncTask stop_again = after_status_read(thread_pool, fixture.backend.program_status_calls, [&]{
         fixture.backend.end_program_run(ProgramStopReason::FINISHED, "");
     });
     result = call_ok(client, "wait_for_program", {{"timeout_s", cap}});
@@ -957,7 +978,7 @@ void test_start_stop_wait_production_backend(Logger& logger, ThreadPool& thread_
         test_check(stopped.start_calls == 2 && stopped.stop_calls == 0, "The tracked program wasn't asked as expected.");
 
         //  The open program's state change, through the tracker, ends a wait.
-        AsyncTask change = after_delay(thread_pool, std::chrono::milliseconds(200), [&]{
+        AsyncTask change = after_status_read(thread_pool, stopped.status_reads, [&]{
             stopped.set_state(ProgramState::RUNNING);
         });
         WallClock start = current_time();
