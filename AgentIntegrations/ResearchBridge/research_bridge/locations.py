@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional, Protocol
 
-from .contract import MAX_AREA_CHARS, is_name, is_slug
+from .contract import is_location_name, is_slug
 
 LIST_LOCATIONS_TOOL = "list_locations"
 _MAX_LOCATIONS = 500
@@ -51,7 +51,7 @@ def parse_location_list(data: object) -> LocationList:
         if not isinstance(item, dict) or set(item) != {"slug", "display_name"}:
             raise LocationSourceError('each location must be {"slug", "display_name"}')
         slug, name = item["slug"], item["display_name"]
-        if not is_slug(slug) or not is_name(name, MAX_AREA_CHARS):
+        if not is_slug(slug) or not is_location_name(name):
             raise LocationSourceError("location list has an invalid slug or display name")
         if slug in out:
             raise LocationSourceError("location list has a duplicated slug")

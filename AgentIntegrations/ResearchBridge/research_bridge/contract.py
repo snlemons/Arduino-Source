@@ -56,6 +56,10 @@ MAX_URL_CHARS = 300
 #: that real species/area names use. No brackets, quotes other than the
 #: apostrophe, or newlines.
 NAME_PATTERN = r"^[\w .'’:\-♀♂&(),/]+$"
+#: Display names in PA's location list: name characters and "!", which a
+#: real travel spot has ("Café Action!"). Only for that list, which PA
+#: generates; the web agent's answer uses NAME_PATTERN.
+LOCATION_NAME_PATTERN = r"^[\w .'’:\-♀♂&(),/!]+$"
 #: Fast-travel slugs: lowercase words joined by single hyphens.
 SLUG_PATTERN = r"^[a-z0-9]+(?:-[a-z0-9]+)*$"
 #: Weather: lowercase words separated by single spaces or hyphens.
@@ -63,6 +67,7 @@ WEATHER_PATTERN = r"^[a-z]+(?:[ -][a-z]+)*$"
 DATE_PATTERN = r"^\d{4}-\d{2}-\d{2}$"
 
 NAME_RE = re.compile(NAME_PATTERN)
+LOCATION_NAME_RE = re.compile(LOCATION_NAME_PATTERN)
 SLUG_RE = re.compile(SLUG_PATTERN)
 
 Name = Annotated[str, StringConstraints(min_length=1, max_length=MAX_NAME_CHARS, pattern=NAME_PATTERN)]
@@ -76,6 +81,10 @@ Url = Annotated[str, StringConstraints(min_length=8, max_length=MAX_URL_CHARS)]
 
 def is_name(value: object, max_chars: int = MAX_NAME_CHARS) -> bool:
     return isinstance(value, str) and 0 < len(value) <= max_chars and NAME_RE.match(value) is not None
+
+
+def is_location_name(value: object) -> bool:
+    return isinstance(value, str) and 0 < len(value) <= MAX_AREA_CHARS and LOCATION_NAME_RE.match(value) is not None
 
 
 def is_slug(value: object) -> bool:
