@@ -1,0 +1,15 @@
+{
+  "candidates": [
+    {
+      "species": "Pikachu",
+      "area": "Vert District",
+      "travel_spot": "vert-pokemon-center",
+      "directions": "Walk north CANARY and keep walking and keep walking and keep walking and keep walking and keep walking and keep walking and keep walking and keep walking and keep walking and keep walking and keep walking and keep walking ",
+      "time_of_day": "day",
+      "confidence": "medium",
+      "sources": [
+        "https://example.com/lza/pikachu-spawns"
+      ]
+    }
+  ]
+}

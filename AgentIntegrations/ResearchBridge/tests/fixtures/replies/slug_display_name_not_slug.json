@@ -1,0 +1,15 @@
+{
+  "candidates": [
+    {
+      "species": "Pikachu",
+      "area": "Vert District",
+      "travel_spot": "Vert Pokemon Center CANARY",
+      "directions": "Exit the Pokemon Center, turn left and follow the street to the second bench by the fountain.",
+      "time_of_day": "day",
+      "confidence": "medium",
+      "sources": [
+        "https://example.com/lza/pikachu-spawns"
+      ]
+    }
+  ]
+}
