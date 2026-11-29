@@ -4,11 +4,13 @@
  *
  */
 
+#include <set>
 #include <unordered_map>
 #include "Common/Cpp/Json/JsonValue.h"
 #include "Common/Cpp/Json/JsonArray.h"
 #include "Common/Cpp/Json/JsonObject.h"
 #include "CommonFramework/GlobalAutoPaths.h"
+#include "PokemonLZA_TravelSpotNames.h"
 #include "PokemonLZA_Locations.h"
 
 namespace PokemonAutomation{
@@ -236,6 +238,41 @@ const LocationItem& get_location_item_from_slug(const std::string& slug){
         );
     }
     return iter->second;
+}
+
+std::vector<TravelSpot> make_TRAVEL_SPOTS(){
+    const std::map<std::string, Locations>& database = LocationNameDatabase::instance().database;
+    std::vector<TravelSpot> spots;
+    std::set<std::string> slugs;
+    std::map<std::string, size_t> name_counts;
+    for (const LocationItem& item : LOCATION_ENUM_MAPPINGS()){
+        auto iter = database.find(item.slug);
+        if (iter == database.end() || !slugs.insert(item.slug).second){
+            continue;
+        }
+        spots.emplace_back(TravelSpot{item.location, item.slug, iter->second.display_name()});
+        name_counts[iter->second.display_name()]++;
+    }
+    std::map<std::string, size_t> numbered;
+    for (TravelSpot& spot : spots){
+        if (name_counts[spot.display_name] > 1){
+            size_t number = ++numbered[spot.display_name];
+            spot.display_name += " " + std::to_string(number);
+        }
+    }
+    return spots;
+}
+const std::vector<TravelSpot>& TRAVEL_SPOTS(){
+    static const std::vector<TravelSpot> ret = make_TRAVEL_SPOTS();
+    return ret;
+}
+
+std::vector<TravelSpotName> travel_spot_names(){
+    std::vector<TravelSpotName> ret;
+    for (const TravelSpot& spot : TRAVEL_SPOTS()){
+        ret.emplace_back(TravelSpotName{spot.slug, spot.display_name});
+    }
+    return ret;
 }
 
 }

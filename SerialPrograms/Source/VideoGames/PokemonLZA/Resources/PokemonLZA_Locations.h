@@ -125,6 +125,20 @@ const std::vector<LocationItem>& LOCATION_ENUM_MAPPINGS();
 const LocationItem& get_location_item_from_enum(const Location location);
 const LocationItem& get_location_item_from_slug(const std::string& slug);
 
+// A place the fast travel menu can fly to
+struct TravelSpot{
+    Location location;
+    std::string slug;
+    // The English in-game name. Names that several travel spots share are
+    // numbered in menu order: "Lumiose Sewers 1", "Lumiose Sewers 2".
+    std::string display_name;
+};
+
+// Every travel spot once, in menu order: LOCATION_ENUM_MAPPINGS() without the
+// hyperspace entry point (it has no name in the database) and without the
+// later entries of a slug that several entries share (wild-zone-20)
+const std::vector<TravelSpot>& TRAVEL_SPOTS();
+
 }
 }
 }

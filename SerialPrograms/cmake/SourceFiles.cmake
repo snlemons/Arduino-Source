@@ -2266,6 +2266,8 @@ file(GLOB LIBRARY_SOURCES
     Source/VideoGames/PokemonLZA/Options/PokemonLZA_HyperspaceRewardTable.h
     Source/VideoGames/PokemonLZA/Options/PokemonLZA_ShinyDetectedAction.cpp
     Source/VideoGames/PokemonLZA/Options/PokemonLZA_ShinyDetectedAction.h
+    Source/VideoGames/PokemonLZA/Options/PokemonLZA_TravelSpotOption.cpp
+    Source/VideoGames/PokemonLZA/Options/PokemonLZA_TravelSpotOption.h
     Source/VideoGames/PokemonLZA/PokemonLZA_Panels.cpp
     Source/VideoGames/PokemonLZA/PokemonLZA_Panels.h
     Source/VideoGames/PokemonLZA/PokemonLZA_Settings.cpp
@@ -2302,6 +2304,8 @@ file(GLOB LIBRARY_SOURCES
     Source/VideoGames/PokemonLZA/Programs/PokemonLZA_DonutBerrySession.h
     Source/VideoGames/PokemonLZA/Programs/PokemonLZA_FastTravelNavigation.cpp
     Source/VideoGames/PokemonLZA/Programs/PokemonLZA_FastTravelNavigation.h
+    Source/VideoGames/PokemonLZA/Programs/PokemonLZA_FastTravelTo.cpp
+    Source/VideoGames/PokemonLZA/Programs/PokemonLZA_FastTravelTo.h
     Source/VideoGames/PokemonLZA/Programs/PokemonLZA_GameEntry.cpp
     Source/VideoGames/PokemonLZA/Programs/PokemonLZA_GameEntry.h
     Source/VideoGames/PokemonLZA/Programs/PokemonLZA_HyperspaceNavigation.cpp
@@ -2360,6 +2364,7 @@ file(GLOB LIBRARY_SOURCES
     Source/VideoGames/PokemonLZA/Resources/PokemonLZA_HyperspaceRewardNames.h
     Source/VideoGames/PokemonLZA/Resources/PokemonLZA_Locations.cpp
     Source/VideoGames/PokemonLZA/Resources/PokemonLZA_Locations.h
+    Source/VideoGames/PokemonLZA/Resources/PokemonLZA_TravelSpotNames.h
     Source/VideoGames/PokemonPokopia/Inference/PokemonPokopia_ButtonDetector.cpp
     Source/VideoGames/PokemonPokopia/Inference/PokemonPokopia_ButtonDetector.h
     Source/VideoGames/PokemonPokopia/Inference/PokemonPokopia_MovesDetection.cpp
