@@ -19,6 +19,7 @@ from research_bridge.config import load_config
 WEB_KEY = "test-web-key-not-a-secret"
 PA_TOKEN = "test-pa-token-not-a-secret"
 BRIDGE_TOKEN = "test-bridge-token-not-a-secret"
+STDIO_TIMEOUT_S = 180
 
 
 def _env(tmp_path, web, pa) -> dict[str, str]:
@@ -59,7 +60,9 @@ async def test_research_tool_over_stdio(tmp_path):
             cwd=str(tmp_path),
         )
         # "legacy" = the initialize handshake that pre-2026 MCP clients use.
-        async with Client(params, mode="legacy", read_timeout_seconds=60) as client:
+        # Generous timeout: a cold start of the server process (imports) can take
+        # 10-30 s on Windows or a fresh CI runner; it must not flake.
+        async with Client(params, mode="legacy", read_timeout_seconds=STDIO_TIMEOUT_S) as client:
             tools = await client.list_tools()
             assert [t.name for t in tools.tools] == ["research"]
             schema = tools.tools[0].input_schema
