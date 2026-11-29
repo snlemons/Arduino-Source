@@ -8,9 +8,14 @@
  */
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <functional>
 #include <set>
 #include <thread>
+#include "Common/Cpp/Concurrency/AsyncTask.h"
+#include "Common/Cpp/Concurrency/ThreadPool.h"
+#include "Common/Cpp/ScopeExit.h"
 #include "Common/Cpp/TestRunners/UnitTestDatabase.h"
 #include "Integrations/ProgramTracker.h"
 #include "AgentServer_ProgramBackend.h"
@@ -325,29 +330,65 @@ public:
     TrackedTestProgram(std::string identifier, ProgramState state)
         : m_identifier(std::move(identifier))
         , m_state(state)
+        , m_last_state_change(current_time())
         , m_id(ProgramTracker::instance().add_program(*this))
-    {}
+    {
+        ProgramTracker::instance().set_controllable(m_id, true);
+    }
     ~TrackedTestProgram(){
+        ProgramTracker::instance().set_controllable(m_id, false);
         ProgramTracker::instance().remove_program(m_id);
     }
+    virtual void add_state_listener(StateListener& listener) override{
+        m_state_listeners.add(listener);
+    }
+    virtual void remove_state_listener(StateListener& listener) override{
+        m_state_listeners.remove(listener);
+    }
     virtual const std::string& identifier() const override{ return m_identifier; }
-    virtual WallClock last_state_change() const override{ return m_created; }
-    virtual ProgramState current_state() const override{ return m_state; }
+    virtual WallClock last_state_change() const override{ return m_last_state_change.load(); }
+    virtual ProgramState current_state() const override{ return m_state.load(); }
     virtual std::string current_stats() const override{ return "Sits: 7"; }
-    virtual void async_start() override{}
-    virtual void async_stop() override{}
+    virtual std::optional<ProgramStop> last_stop() const override{ return std::nullopt; }
+    virtual std::string async_start() override{
+        start_calls++;
+        return start_error;
+    }
+    virtual std::string async_stop() override{
+        stop_calls++;
+        while (hold_stop){
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return "";
+    }
+
+    uint64_t id() const{ return m_id; }
+
+    //  Its state changing, as its program session would report it.
+    void set_state(ProgramState state){
+        m_last_state_change.store(current_time());
+        m_state.store(state);
+        m_state_listeners.run_method(&StateListener::on_state_changed);
+    }
+
+    std::string start_error;        //  what async_start() returns
+    std::atomic<bool> hold_stop{false};     //  async_stop() waits while it is true
+    std::atomic<size_t> start_calls{0};
+    std::atomic<size_t> stop_calls{0};
 
 private:
     const std::string m_identifier;
-    const ProgramState m_state;
-    const WallClock m_created = current_time();
+    std::atomic<ProgramState> m_state;
+    std::atomic<WallClock> m_last_state_change;
+    ListenerSet<StateListener> m_state_listeners;
     const uint64_t m_id;
 };
 
 
 //  The production backend, through the program tracker, without a main window
 //  (as in these tests): opening is refused clearly, and program_status shows
-//  the newest tracked program. Uses the tracker singleton, so it is one test.
+//  the newest tracked program. Uses the tracker singleton, so it runs in
+//  test_production_backend_with_tracker(), not on its own.
 void test_open_program_production_backend(Logger& logger, ThreadPool& thread_pool){
     CapturingLogger log(logger);
     ProgramBackend backend;
@@ -608,6 +649,370 @@ void test_idle_session_expiry(Logger& logger, ThreadPool& thread_pool){
 }
 
 
+
+//  ---- start_program, stop_program and wait_for_program ----
+
+
+//  A program status with "changed" from start_program, stop_program or
+//  wait_for_program. "note" is set exactly when nothing changed.
+void check_changed(const json& result, bool changed, const std::string& note = ""){
+    test_check(result["changed"] == changed, "Wrong \"changed\": " + result.dump());
+    if (changed && note.empty()){
+        test_check(!result.contains("note"), "A note for a change: " + result.dump());
+    }else{
+        test_check(result.value("note", "").find(note) != std::string::npos, "Expected a note with \"" + note + "\": " + result.dump());
+    }
+}
+
+//  last_stop: null (reason ""), or how the latest run ended.
+void check_last_stop(const json& status, const std::string& reason, const std::string& message){
+    test_check(status.contains("last_stop"), "No last_stop: " + status.dump());
+    const json& last_stop = status["last_stop"];
+    if (reason.empty()){
+        test_check(last_stop.is_null(), "last_stop should be null: " + status.dump());
+        return;
+    }
+    test_check(last_stop.is_object() && last_stop["reason"] == reason, "Wrong last_stop reason: " + status.dump());
+    test_check(last_stop["message"] == message, "Wrong last_stop message: " + status.dump());
+    std::string time = last_stop["time"].get<std::string>();
+    test_check(time.size() == 24 && time[10] == 'T' && time.back() == 'Z', "last_stop.time isn't a UTC time: " + time);
+}
+
+//  Runs "action" on the pool after "delay", e.g. to change the fake
+//  program's state while the caller is in a wait_for_program call.
+AsyncTask after_delay(ThreadPool& thread_pool, std::chrono::milliseconds delay, std::function<void()> action){
+    return thread_pool.dispatch_now_blocking([delay, action = std::move(action)]{
+        std::this_thread::sleep_for(delay);
+        action();
+    });
+}
+
+double seconds_since(WallClock start){
+    return std::chrono::duration<double>(current_time() - start).count();
+}
+
+
+//  start_program and stop_program act on the open program; starting a running
+//  program or stopping a stopped one changes nothing and says so.
+void test_start_stop_program(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+
+    call_fails(client, "start_program", json::object(), "no program is open; open one with open_program");
+    call_fails(client, "stop_program", json::object(), "no program is open; open one with open_program");
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+
+    json started = call_ok(client, "start_program");
+    check_status(started, BENCH_SIT, "running", "");
+    check_changed(started, true);
+    check_last_stop(started, "", "");
+    check_status(call_ok(client, "program_status"), BENCH_SIT, "running", "");
+    test_check(fixture.logger.contains("[AgentServer] Tool call: start_program {}"), "The start was not logged.");
+
+    json again = call_ok(client, "start_program");
+    check_status(again, BENCH_SIT, "running", "");
+    check_changed(again, false, "program '" + BENCH_SIT + "' is already running; nothing changed");
+    test_check(fixture.backend.start_program_calls == 1, "A running program was started again.");
+
+    json stopped = call_ok(client, "stop_program");
+    check_status(stopped, BENCH_SIT, "stopped", "");
+    check_changed(stopped, true);
+    check_last_stop(stopped, "stopped", "");
+    check_last_stop(call_ok(client, "program_status"), "stopped", "");
+
+    json not_running = call_ok(client, "stop_program");
+    check_status(not_running, BENCH_SIT, "stopped", "");
+    check_changed(not_running, false, "program '" + BENCH_SIT + "' isn't running; nothing changed");
+    test_check(fixture.backend.stop_program_calls == 1, "A stopped program was stopped again.");
+
+    //  Starting again clears how the last run ended.
+    check_last_stop(call_ok(client, "start_program"), "", "");
+    call_fails(client, "start_program", {{"now", true}}, "unknown argument");
+}
+
+
+//  Starting is refused while the program is stopping or loading, and when it
+//  can't start (e.g. invalid options), with the program's reason. Stopping a
+//  stopping or loading program changes nothing.
+void test_start_stop_refused(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+
+    fixture.backend.set_start_error("Invalid game language.");
+    call_fails(client, "start_program", json::object(), "program '" + BENCH_SIT + "' didn't start: \"Invalid game language.\". Check its options");
+    check_status(call_ok(client, "program_status"), BENCH_SIT, "stopped", "");
+    fixture.backend.set_start_error("");
+
+    fixture.backend.set_program_state(ProgramState::STOPPING);
+    call_fails(client, "start_program", json::object(), "program '" + BENCH_SIT + "' is stopping; call wait_for_program until it has stopped");
+    json stopping = call_ok(client, "stop_program");
+    check_status(stopping, BENCH_SIT, "stopping", "");
+    check_changed(stopping, false, "is already stopping; wait_for_program returns when it has stopped");
+
+    fixture.backend.set_program_state(ProgramState::NOT_READY);
+    call_fails(client, "start_program", json::object(), "program '" + BENCH_SIT + "' is still loading; call wait_for_program");
+    check_changed(call_ok(client, "stop_program"), false, "isn't running; nothing changed");
+
+    test_check(fixture.backend.start_program_calls == 1, "The backend was asked to start a stopping or loading program.");
+    test_check(fixture.backend.stop_program_calls == 0, "The backend was asked to stop a program that wasn't running.");
+}
+
+
+//  A program that stops by itself during wait_for_program: the wait returns
+//  at once with the final state, stats and how it ended, and program_status
+//  shows the same.
+void test_wait_for_program_change(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+    call_ok(client, "start_program");
+
+    WallClock start = current_time();
+    AsyncTask shiny = after_delay(thread_pool, std::chrono::milliseconds(200), [&]{
+        fixture.backend.set_program_stats("Sits: 40, Shinies: 1");
+        fixture.backend.end_program_run(ProgramStopReason::FINISHED, "Found a shiny!");
+    });
+    json result = call_ok(client, "wait_for_program", {{"timeout_s", 30}});
+    double waited = seconds_since(start);
+    shiny.wait_and_rethrow_exceptions();
+
+    check_status(result, BENCH_SIT, "stopped", "Sits: 40, Shinies: 1");
+    check_changed(result, true);
+    check_last_stop(result, "finished", "Found a shiny!");
+    test_check(result["timeout_s"] == 30 && !result.contains("clamped_from"), "Wrong timeout_s: " + result.dump());
+    test_check(waited < 10, "wait_for_program didn't return on the change: " + std::to_string(waited) + " s");
+    json status = call_ok(client, "program_status");
+    check_status(status, BENCH_SIT, "stopped", "Sits: 40, Shinies: 1");
+    check_last_stop(status, "finished", "Found a shiny!");
+
+    //  An error ends the next run.
+    call_ok(client, "start_program");
+    AsyncTask error = after_delay(thread_pool, std::chrono::milliseconds(200), [&]{
+        fixture.backend.end_program_run(ProgramStopReason::PROGRAM_ERROR, "The console is not responding.");
+    });
+    result = call_ok(client, "wait_for_program", {{"timeout_s", 30}});
+    error.wait_and_rethrow_exceptions();
+    check_status(result, BENCH_SIT, "stopped", "Sits: 40, Shinies: 1");
+    check_last_stop(result, "error", "The console is not responding.");
+
+    //  The user starting it from the GUI is a change too.
+    AsyncTask user_start = after_delay(thread_pool, std::chrono::milliseconds(200), [&]{
+        fixture.backend.set_program_state(ProgramState::RUNNING);
+    });
+    result = call_ok(client, "wait_for_program", {{"timeout_s", 30}});
+    user_start.wait_and_rethrow_exceptions();
+    check_status(result, BENCH_SIT, "running", "Sits: 40, Shinies: 1");
+    check_changed(result, true);
+}
+
+
+//  Without a state change, wait_for_program returns after the timeout and
+//  says so. Bad timeouts, and no open program, are refused.
+void test_wait_for_program_timeout(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+
+    call_fails(client, "wait_for_program", {{"timeout_s", 1}}, "no program is open; open one with open_program");
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+    call_ok(client, "start_program");
+    fixture.backend.set_program_stats("Sits: 5");
+
+    WallClock start = current_time();
+    json result = call_ok(client, "wait_for_program", {{"timeout_s", 0.5}});
+    double waited = seconds_since(start);
+    check_status(result, BENCH_SIT, "running", "Sits: 5");
+    check_changed(result, false, "the state didn't change within the timeout; call wait_for_program again");
+    test_check(result["timeout_s"] == 0.5 && !result.contains("clamped_from"), "Wrong timeout_s: " + result.dump());
+    test_check(waited >= 0.45 && waited < 10, "wait_for_program didn't wait for the timeout: " + std::to_string(waited) + " s");
+
+    //  A change before the call doesn't end a later wait.
+    fixture.backend.set_program_state(ProgramState::STOPPED);
+    check_changed(call_ok(client, "wait_for_program", {{"timeout_s", 0}}), false, "didn't change");
+
+    call_fails(client, "wait_for_program", json::object(), "timeout_s");
+    call_fails(client, "wait_for_program", {{"timeout_s", -1}}, "must be >= 0");
+    call_fails(client, "wait_for_program", {{"timeout_s", "60"}}, "timeout_s");
+}
+
+
+//  A timeout above the cap is clamped, and the result says so. The tool's
+//  description gives the cap.
+void test_wait_for_program_clamped(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+    call_ok(client, "start_program");
+
+    AsyncTask stop = after_delay(thread_pool, std::chrono::milliseconds(200), [&]{
+        fixture.backend.end_program_run(ProgramStopReason::FINISHED, "");
+    });
+    json result = call_ok(client, "wait_for_program", {{"timeout_s", 100000}});
+    stop.wait_and_rethrow_exceptions();
+    check_changed(result, true);
+    test_check(result["clamped_from"] == 100000, "No clamped_from: " + result.dump());
+    double cap = result["timeout_s"].get<double>();
+    test_check(cap >= 60 && cap < 300, "The cap isn't a few minutes, under common client timeouts: " + result.dump());
+
+    std::string cap_text = std::to_string((int)cap) + " s";
+    for (const AgentToolDefinition& tool : app_tool_definitions().tools()){
+        if (tool.name == "wait_for_program"){
+            test_check(tool.description.find(cap_text) != std::string::npos, "The description doesn't give the cap, " + cap_text + ".");
+        }
+    }
+
+    //  At the cap, nothing is clamped.
+    call_ok(client, "start_program");
+    AsyncTask stop_again = after_delay(thread_pool, std::chrono::milliseconds(200), [&]{
+        fixture.backend.end_program_run(ProgramStopReason::FINISHED, "");
+    });
+    result = call_ok(client, "wait_for_program", {{"timeout_s", cap}});
+    stop_again.wait_and_rethrow_exceptions();
+    test_check(result["timeout_s"] == cap && !result.contains("clamped_from"), "A timeout at the cap was clamped: " + result.dump());
+}
+
+
+//  Stopping the service ends a wait in flight instead of waiting minutes for
+//  it, and a restarted service waits again.
+void test_wait_for_program_service_stop(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+    call_ok(client, "start_program");
+
+    std::atomic<bool> wait_returned{false};
+    AsyncTask wait = thread_pool.dispatch_now_blocking([&]{
+        try{
+            client.call_tool("wait_for_program", {{"timeout_s", 1000}});
+        }catch (const std::exception&){
+            //  The connection closes when the service stops.
+        }
+        wait_returned = true;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    test_check(!wait_returned, "wait_for_program returned without a change.");
+
+    WallClock start = current_time();
+    fixture.service.stop();
+    double stopping = seconds_since(start);
+    wait.wait_and_rethrow_exceptions();
+    test_check(wait_returned, "wait_for_program is still waiting.");
+    test_check(stopping < 10, "Stopping the service waited for wait_for_program: " + std::to_string(stopping) + " s");
+
+    start_on_free_port(fixture.service, AgentServiceFixture::default_config());
+    McpTestClient again = fixture.make_client();
+    again.initialize();
+    check_changed(call_ok(again, "wait_for_program", {{"timeout_s", 0.3}}), false, "didn't change");
+}
+
+
+//  The production backend, through the program tracker: start and stop go to
+//  the open program and return its errors, and state changes the tracker
+//  reports end wait_for_program. Uses the tracker singleton, so it runs in
+//  test_production_backend_with_tracker(), not on its own.
+void test_start_stop_wait_production_backend(Logger& logger, ThreadPool& thread_pool){
+    CapturingLogger log(logger);
+    ProgramBackend backend;
+    AgentService service(log, thread_pool, backend);
+    start_on_free_port(service, AgentServiceFixture::default_config());
+
+    McpTestClient client(thread_pool, service.status().port, TEST_ACCESS_TOKEN);
+    client.initialize();
+    call_fails(client, "start_program", json::object(), "no program is open");
+    call_fails(client, "wait_for_program", {{"timeout_s", 1}}, "no program is open");
+
+    {
+        TrackedTestProgram stopped(BENCH_SIT, ProgramState::STOPPED);
+        stopped.start_error = "Program is not ready.";
+        call_fails(client, "start_program", json::object(), "didn't start: \"Program is not ready.\"");
+        stopped.start_error = "";
+        check_changed(call_ok(client, "start_program"), true);
+        check_changed(call_ok(client, "stop_program"), false, "isn't running");
+        test_check(stopped.start_calls == 2 && stopped.stop_calls == 0, "The tracked program wasn't asked as expected.");
+
+        //  The open program's state change, through the tracker, ends a wait.
+        AsyncTask change = after_delay(thread_pool, std::chrono::milliseconds(200), [&]{
+            stopped.set_state(ProgramState::RUNNING);
+        });
+        WallClock start = current_time();
+        json result = call_ok(client, "wait_for_program", {{"timeout_s", 30}});
+        double waited = seconds_since(start);
+        change.wait_and_rethrow_exceptions();
+        check_status(result, BENCH_SIT, "running", "Sits: 7");
+        check_changed(result, true);
+        test_check(waited < 10, "wait_for_program didn't return on the tracker's state change: " + std::to_string(waited) + " s");
+    }
+    {
+        //  Another tracked program's state changes (e.g. the panel being
+        //  replaced) don't end a wait on the open one, the newest.
+        TrackedTestProgram other(BOX_SORTER, ProgramState::STOPPED);
+        TrackedTestProgram open(BENCH_SIT, ProgramState::RUNNING);
+        AsyncTask change = after_delay(thread_pool, std::chrono::milliseconds(100), [&]{
+            other.set_state(ProgramState::RUNNING);
+            other.set_state(ProgramState::STOPPED);
+        });
+        WallClock start = current_time();
+        json result = call_ok(client, "wait_for_program", {{"timeout_s", 0.6}});
+        double waited = seconds_since(start);
+        change.wait_and_rethrow_exceptions();
+        check_status(result, BENCH_SIT, "running", "Sits: 7");
+        check_changed(result, false, "didn't change");
+        test_check(waited >= 0.55, "Another program's state change ended the wait: " + std::to_string(waited) + " s");
+
+        //  While a stop waits for the program, the tracker's lock is free:
+        //  status reads and waits return at once, within their timeout.
+        open.hold_stop = true;
+        McpTestClient stopper(thread_pool, service.status().port, TEST_ACCESS_TOKEN);
+        stopper.initialize();
+        AsyncTask stop = thread_pool.dispatch_now_blocking([&]{
+            check_changed(call_ok(stopper, "stop_program"), true);
+        });
+        ScopeExit release_stop([&]{
+            open.hold_stop = false;     //  before "stop" is waited for
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        test_check(open.stop_calls == 1, "The program wasn't asked to stop.");
+        start = current_time();
+        check_status(call_ok(client, "program_status"), BENCH_SIT, "running", "Sits: 7");
+        check_changed(call_ok(client, "wait_for_program", {{"timeout_s", 0.3}}), false, "didn't change");
+        waited = seconds_since(start);
+        open.hold_stop = false;
+        stop.wait_and_rethrow_exceptions();
+        test_check(waited < 5, "A stop in progress held up program_status and wait_for_program: " + std::to_string(waited) + " s");
+
+        check_changed(call_ok(client, "start_program"), false, "already running");
+        test_check(open.start_calls == 0 && open.stop_calls == 1, "The tracked program wasn't asked as expected.");
+    }
+    {
+        //  A program still being built, or being destroyed, isn't
+        //  controllable: it isn't the open program, and isn't started.
+        TrackedTestProgram open(BENCH_SIT, ProgramState::STOPPED);
+        TrackedTestProgram building(BOX_SORTER, ProgramState::STOPPED);
+        ProgramTracker::instance().set_controllable(building.id(), false);
+        check_status(call_ok(client, "program_status"), BENCH_SIT, "stopped", "Sits: 7");
+        check_changed(call_ok(client, "start_program"), true);
+        test_check(open.start_calls == 1 && building.start_calls == 0, "A program that isn't controllable was started.");
+        test_check(
+            !ProgramTracker::instance().start_program(building.id()).empty() && building.start_calls == 0,
+            "The tracker started a program that isn't controllable."
+        );
+    }
+}
+
+//  The tests that use the program tracker singleton, one after the other:
+//  the tests run in parallel.
+void test_production_backend_with_tracker(Logger& logger, ThreadPool& thread_pool){
+    test_open_program_production_backend(logger, thread_pool);
+    test_start_stop_wait_production_backend(logger, thread_pool);
+}
+
+
 }
 
 
@@ -621,7 +1026,7 @@ void add_tests_AgentServer(UnitTestDatabase& database, ThreadPool& thread_pool){
     database.add<AgentServerTest>("AgentServer - open_program with an unknown identifier", thread_pool, test_open_program_unknown);
     database.add<AgentServerTest>("AgentServer - open_program while a program runs", thread_pool, test_open_program_while_running);
     database.add<AgentServerTest>("AgentServer - program_status", thread_pool, test_program_status);
-    database.add<AgentServerTest>("AgentServer - open_program and program_status without a main window", thread_pool, test_open_program_production_backend);
+    database.add<AgentServerTest>("AgentServer - open_program, program_status, start, stop and wait through the program tracker", thread_pool, test_production_backend_with_tracker);
     database.add<AgentServerTest>("AgentServer - Bearer token required", thread_pool, test_bearer_token);
     database.add<AgentServerTest>("AgentServer - Host check and allow-list", thread_pool, test_host_check);
     database.add<AgentServerTest>("AgentServer - Origin check", thread_pool, test_origin_check);
@@ -629,6 +1034,12 @@ void add_tests_AgentServer(UnitTestDatabase& database, ThreadPool& thread_pool){
     database.add<AgentServerTest>("AgentServer - Service start, restart and stop", thread_pool, test_service_lifecycle);
     database.add<AgentServerTest>("AgentServer - Missing or empty Host header", thread_pool, test_missing_host);
     database.add<AgentServerTest>("AgentServer - Idle sessions expire", thread_pool, test_idle_session_expiry);
+    database.add<AgentServerTest>("AgentServer - start_program and stop_program", thread_pool, test_start_stop_program);
+    database.add<AgentServerTest>("AgentServer - start_program refused, stop_program while stopping", thread_pool, test_start_stop_refused);
+    database.add<AgentServerTest>("AgentServer - wait_for_program returns on a change", thread_pool, test_wait_for_program_change);
+    database.add<AgentServerTest>("AgentServer - wait_for_program timeout", thread_pool, test_wait_for_program_timeout);
+    database.add<AgentServerTest>("AgentServer - wait_for_program timeout above the cap", thread_pool, test_wait_for_program_clamped);
+    database.add<AgentServerTest>("AgentServer - wait_for_program ends when the service stops", thread_pool, test_wait_for_program_service_stop);
 }
 
 

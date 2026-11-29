@@ -62,6 +62,9 @@ public:
     void add_listener(Listener& listener);
     void remove_listener(Listener& listener);
 
+    virtual void add_state_listener(StateListener& listener) override;
+    virtual void remove_state_listener(StateListener& listener) override;
+
 
 public:
     //  Setup
@@ -96,6 +99,7 @@ public:
     virtual std::string current_stats() const override final;
     std::string historical_stats() const;
     virtual WallClock last_state_change() const final;
+    virtual std::optional<ProgramStop> last_stop() const override final;
 
     //  Temporary for migration.
     StatsTracker* current_stats_tracker(){ return m_current_stats.get(); }
@@ -114,8 +118,8 @@ public:
     std::string stop_program();     //  Returns before the program is completely stopped.
 
     //  Temporary
-    virtual void async_start() override{ start_program(); }
-    virtual void async_stop() override{ stop_program(); }
+    virtual std::string async_start() override{ return start_program(); }
+    virtual std::string async_stop() override{ return stop_program(); }
 
 
 protected:
@@ -136,6 +140,16 @@ public:
 
 
 protected:
+    //  The child-most class must call both: allow_tracker_control() at the
+    //  end of its constructor, and end_tracker_control() at the start of its
+    //  destructor (before it stops the program and tears down its members).
+    //  Only in between can the program tracker (Discord, the agent API) start
+    //  or stop it. end_tracker_control() waits for a start or stop in
+    //  progress. ~ProgramSession() logs an error if a class forgot it.
+    void allow_tracker_control();
+    void end_tracker_control();
+
+protected:
     //  Everything here must be called under the lock.
 
     virtual std::string check_validity() const{ return ""; }
@@ -145,6 +159,8 @@ private:
     //  Everything here must be called under the lock.
 
     void set_state(ProgramState state);
+    //  Ends the run: records how it ended, and sets STOPPED.
+    void end_run(ProgramStop stop);
     void push_stats();
     void push_error(const std::string& message);
     void push_download_error(const std::string& message);
@@ -154,6 +170,13 @@ private:
 
 private:
     void run_program();
+    //  The run, up to the end of its RunningProgramScope. Returns how it
+    //  ended. Sets "ran" once the program itself starts, so its stats count.
+    ProgramStop run_program_steps(bool& ran);
+
+    //  report_error() for an error that ended the run. Returns the stop that
+    //  records it.
+    ProgramStop report_run_error(const std::string& message);
 
 
 private:
@@ -168,6 +191,7 @@ private:
 
     std::atomic<WallClock> m_last_state_change;
     std::atomic<ProgramState> m_state;
+    std::optional<ProgramStop> m_last_stop;     //  Guarded by m_lock.
 
     // ProgramMissingResourceTracker m_missing_resource_tracker;
 
@@ -178,6 +202,7 @@ private:
     std::unique_ptr<StatsTracker> m_current_stats;
 
     ListenerSet<Listener> m_listeners;
+    ListenerSet<StateListener> m_state_listeners;
 
 
 protected:

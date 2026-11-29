@@ -4,6 +4,9 @@ Starts SerialPrograms' agent test server (fake backend, no GUI, no devices),
 connects to it with the `mcp` package's Streamable HTTP client, and checks:
   - initialize, tools/list and list_programs,
   - open_program and program_status, and their tool errors,
+  - start_program, stop_program and wait_for_program: a timeout, a wait
+    that a stop from a second call ends, an over-cap timeout, and starting
+    a running program or stopping a stopped one,
   - two tool calls at once,
   - a notification and a ping while a tool call is running,
   - a fresh session after the first one ends.
@@ -140,6 +143,46 @@ async def check_open_program(session, programs):
     await check_status_tool(session, "program_status", {}, identifier)
 
 
+async def call_ok(session, tool, arguments):
+    result = await session.call_tool(tool, arguments)
+    check(not result.is_error, tool + " failed: " + text_of(result))
+    check(result.structured_content is not None, tool + ": no structuredContent")
+    return result.structured_content
+
+
+async def check_start_stop_wait(session, identifier):
+    started = await call_ok(session, "start_program", {})
+    check(started["identifier"] == identifier, "start_program: wrong program: " + repr(started))
+    check(started["state"] == "running" and started["changed"] is True, "start_program: " + repr(started))
+    check(started["last_stop"] is None, "start_program: last_stop isn't null: " + repr(started))
+    again = await call_ok(session, "start_program", {})
+    check(again["changed"] is False and "nothing changed" in again["note"], "start_program while running: " + repr(again))
+
+    waited = await call_ok(session, "wait_for_program", {"timeout_s": 0.3})
+    check(waited["changed"] is False and waited["state"] == "running", "wait_for_program timeout: " + repr(waited))
+
+    #  A long wait (above the cap) ends when a second call stops the program.
+    async def stop_later():
+        await asyncio.sleep(0.3)
+        return await call_ok(session, "stop_program", {})
+
+    started_at = time.monotonic()
+    waited, stopped = await asyncio.gather(
+        call_ok(session, "wait_for_program", {"timeout_s": 100000}),
+        stop_later(),
+    )
+    elapsed = time.monotonic() - started_at
+    check(elapsed < 10, "wait_for_program didn't return on the stop: %.1f s" % elapsed)
+    check(waited["changed"] is True and waited["clamped_from"] == 100000, "wait_for_program over the cap: " + repr(waited))
+    check(waited["timeout_s"] < 100000, "wait_for_program wasn't clamped: " + repr(waited))
+    check(stopped["state"] == "stopped" and stopped["changed"] is True, "stop_program: " + repr(stopped))
+    check(stopped["last_stop"]["reason"] == "stopped", "stop_program: wrong last_stop: " + repr(stopped))
+
+    again = await call_ok(session, "stop_program", {})
+    check(again["changed"] is False and "nothing changed" in again["note"], "stop_program while stopped: " + repr(again))
+    await check_tool_error(session, "wait_for_program", {"timeout_s": -1}, "must be >= 0")
+
+
 async def run_checks(url, token):
     http_client = create_mcp_http_client(headers={"Authorization": "Bearer " + token})
     async with http_client:
@@ -151,7 +194,7 @@ async def run_checks(url, token):
 
                 tools = await session.list_tools()
                 names = [tool.name for tool in tools.tools]
-                for name in ("list_programs", "open_program", "program_status"):
+                for name in ("list_programs", "open_program", "program_status", "start_program", "stop_program", "wait_for_program"):
                     check(name in names, "tools/list has no " + name + ": " + repr(names))
                 print("ok   tools/list: " + ", ".join(names))
 
@@ -160,6 +203,9 @@ async def run_checks(url, token):
 
                 await check_open_program(session, programs)
                 print("ok   open_program and program_status: " + programs[0]["identifier"])
+
+                await check_start_stop_wait(session, programs[0]["identifier"])
+                print("ok   start_program, stop_program and wait_for_program")
 
                 started = time.monotonic()
                 first, second = await asyncio.gather(

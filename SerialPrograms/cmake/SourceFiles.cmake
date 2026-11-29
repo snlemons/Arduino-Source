@@ -991,6 +991,8 @@ file(GLOB LIBRARY_SOURCES
     Source/Integrations/AgentServer/AgentServer_RandomHex.h
     Source/Integrations/AgentServer/AgentServer_Service.cpp
     Source/Integrations/AgentServer/AgentServer_Service.h
+    Source/Integrations/AgentServer/AgentServer_StateChangeSignal.cpp
+    Source/Integrations/AgentServer/AgentServer_StateChangeSignal.h
     Source/Integrations/AgentServer/AgentServer_TestHarness.cpp
     Source/Integrations/AgentServer/AgentServer_TestHarness.h
     Source/Integrations/AgentServer/AgentServer_Tests.cpp

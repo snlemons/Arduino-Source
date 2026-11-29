@@ -25,9 +25,11 @@ ComputerProgramSession::ComputerProgramSession(const ComputerProgramDescriptor& 
     , m_descriptor(descriptor)
 {
     m_instance = descriptor.make_instance();
+    allow_tracker_control();
 }
 
 ComputerProgramSession::~ComputerProgramSession(){
+    end_tracker_control();
     ComputerProgramSession::internal_stop_program();
     join_program_thread();
 }

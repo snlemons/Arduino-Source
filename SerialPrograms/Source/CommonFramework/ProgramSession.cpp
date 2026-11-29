@@ -30,6 +30,26 @@ namespace PokemonAutomation{
 
 
 
+namespace{
+
+//  In a catch block: the message of the exception being handled.
+std::string current_exception_message(){
+    try{
+        throw;
+    }catch (Exception& e){
+        std::string message = e.message();
+        return message.empty() ? e.name() : message;
+    }catch (std::exception& e){
+        return e.what();
+    }catch (...){
+        return "Unknown error.";
+    }
+}
+
+}
+
+
+
 ProgramSession::RunningProgramScope::RunningProgramScope(ProgramSession& session)
     : m_session(session)
 {
@@ -61,18 +81,26 @@ void ProgramSession::add_listener(Listener& listener){
 void ProgramSession::remove_listener(Listener& listener){
     m_listeners.remove(listener);
 }
+void ProgramSession::add_state_listener(StateListener& listener){
+    m_state_listeners.add(listener);
+}
+void ProgramSession::remove_state_listener(StateListener& listener){
+    m_state_listeners.remove(listener);
+}
 
 
 
 ProgramSession::ProgramSession(const ProgramDescriptor& descriptor)
     : m_descriptor(descriptor)
-    , m_instance_id(ProgramTracker::instance().add_program(*this))
 //    , m_logger(global_logger_raw(), "Program:" + std::to_string(m_instance_id))
     , m_logger(global_logger_raw(), "Program")
     , m_last_state_change(current_time())
     , m_state(ProgramState::STOPPED)
     , m_scope(nullptr)
 {
+    //  Not in the initializer list: the tracker subscribes to
+    //  m_state_listeners, which must exist by then.
+    m_instance_id = ProgramTracker::instance().add_program(*this);
     load_historical_stats();
     try{
         validate_resource_list();
@@ -81,9 +109,23 @@ ProgramSession::ProgramSession(const ProgramDescriptor& descriptor)
     }
 }
 ProgramSession::~ProgramSession(){
+    if (ProgramTracker::instance().set_controllable(m_instance_id, false)){
+        m_logger.log(
+            "ProgramSession: still controllable while being destroyed. "
+            "The child-most class must call end_tracker_control() at the start of its destructor.",
+            COLOR_RED
+        );
+    }
     ProgramTracker::instance().remove_program(m_instance_id);
 //    ProgramSession::request_program_stop();
 //    join_program_thread();
+}
+
+void ProgramSession::allow_tracker_control(){
+    ProgramTracker::instance().set_controllable(m_instance_id, true);
+}
+void ProgramSession::end_tracker_control(){
+    ProgramTracker::instance().set_controllable(m_instance_id, false);
 }
 
 void ProgramSession::join_program_thread() noexcept{
@@ -111,6 +153,10 @@ std::string ProgramSession::historical_stats() const{
 }
 WallClock ProgramSession::last_state_change() const{
     return m_last_state_change.load(std::memory_order_relaxed);
+}
+std::optional<ProgramStop> ProgramSession::last_stop() const{
+    std::lock_guard<Mutex> lg(m_lock);
+    return m_last_stop;
 }
 
 void ProgramSession::internal_stop_program(){
@@ -174,8 +220,19 @@ void ProgramSession::set_state(ProgramState state){
         m_logger.log("Program State: STOPPING");
         break;
     }
+    m_last_state_change.store(current_time(), std::memory_order_relaxed);
     m_state.store(state, std::memory_order_relaxed);
     m_listeners.run_method(&Listener::state_change, state);
+    m_state_listeners.run_method(&StateListener::on_state_changed);
+}
+void ProgramSession::end_run(ProgramStop stop){
+    stop.time = current_time();
+    m_last_stop = std::move(stop);
+    set_state(ProgramState::STOPPED);
+}
+ProgramStop ProgramSession::report_run_error(const std::string& message){
+    report_error(message);
+    return ProgramStop(ProgramStopReason::PROGRAM_ERROR, message);
 }
 void ProgramSession::push_stats(){
     m_listeners.run_method(
@@ -249,7 +306,7 @@ std::string ProgramSession::start_program(){
 
         //  Now start the program.
         m_logger.log("Starting program...");
-        m_last_state_change.store(current_time(), std::memory_order_relaxed);
+        m_last_stop.reset();
         set_state(ProgramState::RUNNING);
         m_program_thread = GlobalThreadPools::unlimited_realtime().dispatch_now_blocking(
             [this]{
@@ -313,7 +370,6 @@ std::string ProgramSession::stop_program(){
         }
     }
     internal_stop_program();
-    m_last_state_change.store(current_time(), std::memory_order_relaxed);
     return "";
 }
 
@@ -322,15 +378,44 @@ std::string ProgramSession::stop_program(){
 void ProgramSession::run_program(){
     SleepSuppressScope sleep_scope(GlobalSettings::instance().SLEEP_SUPPRESS->PROGRAM_RUNNING);
 
+    //  Every way out of the run ends it here, after RunningProgramScope (in
+    //  run_program_steps()) is gone: once STOPPED, start_program() may join
+    //  this thread under m_lock, which the scope's destructor takes.
+    bool ran = false;
+    ProgramStop stop(ProgramStopReason::FINISHED);
+    try{
+        stop = run_program_steps(ran);
+    }catch (...){
+        stop = report_run_error(current_exception_message());
+    }
+
+    std::lock_guard<Mutex> lg(m_lock);
+    try{
+        push_stats();
+        if (ran){
+            update_historical_stats_with_current();
+        }
+    }catch (...){
+        //  The run's own end (e.g. finishing on a shiny) stays as it was.
+        push_error("Unable to save the stats: " + current_exception_message());
+    }
+    end_run(std::move(stop));
+}
+ProgramStop ProgramSession::run_program_steps(bool& ran){
     {
         std::lock_guard<Mutex> lg(m_lock);
         if (current_state() != ProgramState::RUNNING){
-            return;
+            //  Stopped before it began.
+            return ProgramStop(ProgramStopReason::STOPPED);
         }
 
+        //  start_program() checked this too, so it fails only if the
+        //  options changed since.
         std::string error = check_validity();
         if (!error.empty()){
-            throw UserSetupError(logger(), std::move(error));
+            m_logger.log(error, COLOR_RED);
+            push_error(error);
+            return ProgramStop(ProgramStopReason::PROGRAM_ERROR, std::move(error));
         }
 
         m_current_stats = m_descriptor.make_stats();
@@ -347,12 +432,18 @@ void ProgramSession::run_program(){
         last_state_change()
     );
 
+    ProgramStop stop(ProgramStopReason::FINISHED);
     {
         RunningProgramScope running_scope(*this);
         if (!download_prereqs(*m_scope)){
-            return;
+            //  It reported why. A stop request during the download cancels it.
+            if (current_state() == ProgramState::STOPPING){
+                return ProgramStop(ProgramStopReason::STOPPED);
+            }
+            return ProgramStop(ProgramStopReason::PROGRAM_ERROR, "The resources the program needs couldn't be downloaded.");
         }
         std::unique_ptr<ProgramEnvironment> env = make_env(program_info);
+        ran = true;
         try{
             logger().log("<b>Starting Program: " + identifier() + "</b>");
             env->log_to_ui("- Starting Program -");
@@ -362,10 +453,13 @@ void ProgramSession::run_program(){
             logger().log("Program finished normally!", COLOR_BLUE);
         }catch (OperationCancelledException&){
             env->log_to_ui("- Program Stopped -");
+            stop.reason = ProgramStopReason::STOPPED;
         }catch (ProgramCancelledException&){
             env->log_to_ui("- Program Stopped -");
+            stop.reason = ProgramStopReason::STOPPED;
         }catch (ProgramFinishedException& e){
             logger().log("Program finished early!", COLOR_BLUE);
+            stop.message = e.message();
             env->log_to_ui("- Program Finished -");
             send_program_finished_notification(
                 *env, m_instance->NOTIFICATION_PROGRAM_FINISH,
@@ -379,7 +473,7 @@ void ProgramSession::run_program(){
             if (message.empty()){
                 message = e.name();
             }
-            report_error(message);
+            stop = report_run_error(message);
         }catch (FatalProgramException& e){
             logger().log("Program stopped with an exception!", COLOR_RED);
             env->log_to_ui("- Program Error -", COLOR_RED);
@@ -388,7 +482,7 @@ void ProgramSession::run_program(){
             if (message.empty()){
                 message = e.name();
             }
-            report_error(message);
+            stop = report_run_error(message);
             e.send_fatal_error_notif_and_telemetry_report(*env, m_instance->NOTIFICATION_ERROR_FATAL);
         }catch (OperationFailedExceptionWithScreenshot& e){
             logger().log("Program stopped with an exception!", COLOR_RED);
@@ -398,7 +492,7 @@ void ProgramSession::run_program(){
             if (message.empty()){
                 message = e.name();
             }
-            report_error(message);
+            stop = report_run_error(message);
             e.send_fatal_error_notif_and_telemetry_report(*env, m_instance->NOTIFICATION_ERROR_FATAL);
         }catch (OperationFailedException& e){ // no screenshot
             logger().log("Program stopped with an exception!", COLOR_RED);
@@ -408,7 +502,7 @@ void ProgramSession::run_program(){
             if (message.empty()){
                 message = e.name();
             }
-            report_error(message);
+            stop = report_run_error(message);
             e.send_fatal_error_notif_and_telemetry_report(*env, m_instance->NOTIFICATION_ERROR_FATAL);
         }catch (Exception& e){
             logger().log("Program stopped with an exception!", COLOR_RED);
@@ -417,7 +511,7 @@ void ProgramSession::run_program(){
             if (message.empty()){
                 message = e.name();
             }
-            report_error(message);
+            stop = report_run_error(message);
             send_program_fatal_error_notification(
                 *env, m_instance->NOTIFICATION_ERROR_FATAL,
                 message
@@ -429,7 +523,7 @@ void ProgramSession::run_program(){
             if (message.empty()){
                 message = "Unknown std::exception.";
             }
-            report_error(message);
+            stop = report_run_error(message);
             send_program_fatal_error_notification(
                 *env, m_instance->NOTIFICATION_ERROR_FATAL,
                 message
@@ -437,20 +531,14 @@ void ProgramSession::run_program(){
         }catch (...){
             logger().log("Program stopped with an exception!", COLOR_RED);
             env->log_to_ui("- Unknown Error -", COLOR_RED);
-            report_error("Unknown error.");
+            stop = report_run_error("Unknown error.");
             send_program_fatal_error_notification(
                 *env, m_instance->NOTIFICATION_ERROR_FATAL,
                 "Unknown error."
             );
         }
     }
-
-    {
-        std::lock_guard<Mutex> lg(m_lock);
-        push_stats();
-        update_historical_stats_with_current();
-        set_state(ProgramState::STOPPED);
-    }
+    return stop;
 }
 
 

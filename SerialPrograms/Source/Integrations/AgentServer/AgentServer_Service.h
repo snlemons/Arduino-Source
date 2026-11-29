@@ -84,7 +84,8 @@ public:
     //  kept in the status. A start without an access token is refused.
     std::string start(const AgentServiceConfig& config);
 
-    //  Stop listening. Waits for the tool call in flight to return.
+    //  Stop listening. Ends the wait_for_program calls in flight, and waits
+    //  for the other tool calls in flight to return.
     void stop();
 
     //  End idle MCP sessions now, so the status stops showing an agent that
@@ -118,6 +119,7 @@ private:
 private:
     Logger& m_logger;
     ThreadPool& m_thread_pool;
+    AgentBackend& m_backend;
     AgentTools m_tools;
 
     //  Serializes start(), stop() and expire_idle_sessions().

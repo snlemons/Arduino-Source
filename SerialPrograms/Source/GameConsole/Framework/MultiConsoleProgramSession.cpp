@@ -19,6 +19,7 @@ bool MultiConsoleProgramSession::try_shutdown(){
     return m_system.try_shutdown();
 }
 MultiConsoleProgramSession::~MultiConsoleProgramSession(){
+    end_tracker_control();
     blocking_shutdown(
         logger(),
         "MultiConsoleProgramSession",
@@ -53,6 +54,7 @@ MultiConsoleProgramSession::MultiConsoleProgramSession(
     instance->update_active_consoles(m_system_option->active_consoles());
     m_instance = std::move(instance);
     m_system.add_listener(*this);
+    allow_tracker_control();
 }
 
 
