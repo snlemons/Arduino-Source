@@ -141,7 +141,7 @@ HttpReply parse_reply(const std::string& bytes){
 
 
 //  The connection's state, shared with the socket's callback threads.
-struct TestConnection::Impl : private AbstractClientSocket::Listener{
+struct TestConnection::Impl final : private AbstractClientSocket::Listener{
     explicit Impl(ThreadPool& thread_pool)
         : socket(thread_pool)
     {
