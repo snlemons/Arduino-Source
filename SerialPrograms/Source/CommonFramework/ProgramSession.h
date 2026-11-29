@@ -122,6 +122,13 @@ public:
     virtual std::string async_stop() override{ return stop_program(); }
 
 
+public:
+    //  Options, for integrations (see TrackableProgram).
+
+    virtual JsonValue current_options() const override final;
+    virtual std::string set_options(const JsonObject& changes, std::vector<std::string>& errors) override final;
+
+
 protected:
     virtual std::unique_ptr<ProgramEnvironment> make_env(const ProgramInfo& program_info) = 0;
     virtual void internal_run_program(ProgramEnvironment& env) = 0;

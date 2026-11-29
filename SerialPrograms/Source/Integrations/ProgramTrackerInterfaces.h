@@ -14,11 +14,14 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 #include "Common/Cpp/Time.h"
 #include "CommonFramework/Globals.h"
 
 namespace PokemonAutomation{
 
+class JsonValue;
+class JsonObject;
 class VideoFeed;
 class AudioFeed;
 class ControllerSession;
@@ -74,15 +77,33 @@ public:
     //  Return "" on success, otherwise why it didn't start or stop.
     virtual std::string async_start() = 0;
     virtual std::string async_stop() = 0;
+
+    //  GUI thread only, where the program can't be closed meanwhile. The
+    //  program's options, in the form its settings save them: an object
+    //  keyed by option name. Without the console setup (controller, capture
+    //  card), which isn't among them.
+    virtual JsonValue current_options() const = 0;
+
+    //  GUI thread only. Changes the options named in "changes" as
+    //  apply_option_changes() does (Common/Cpp/Options/ConfigOptionChanges.h),
+    //  with the program's own validity check, all or nothing, as the user
+    //  editing them would. Returns why nothing was
+    //  tried, program_busy_error() while the program is running or stopping,
+    //  or "" otherwise: then "errors" has one error per rejected option, and
+    //  is empty if every change was made.
+    virtual std::string set_options(const JsonObject& changes, std::vector<std::string>& errors) = 0;
 };
 
 //  Another program can't be opened while the open one is running or
 //  stopping. Returns the error that says so, or "" if "state" allows it.
 std::string program_busy_error(const std::string& identifier, ProgramState state);
 
-//  Why the GUI thread can't open a program now: it is inside a nested event
-//  loop (see TrackableProgramList::in_nested_event_loop()).
+//  Why the GUI thread can't open a program or change its options now: it is
+//  inside a nested event loop (see TrackableProgramList::in_nested_event_loop()).
 extern const std::string NESTED_EVENT_LOOP_ERROR;
+
+//  The error for a request about the open program while none is open.
+extern const std::string NO_OPEN_PROGRAM_ERROR;
 
 
 //  The program list the user opens programs from (the main window).

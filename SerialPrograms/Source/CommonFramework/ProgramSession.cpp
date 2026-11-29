@@ -6,6 +6,8 @@
 
 #include <future>
 #include "Common/Cpp/Exceptions.h"
+#include "Common/Cpp/Json/JsonValue.h"
+#include "Common/Cpp/Options/ConfigOptionChanges.h"
 #include "Common/Cpp/PanicDump.h"
 #include "Common/Cpp/Logging/GlobalLogger.h"
 #include "CommonFramework/GlobalSettingsPanel.h"
@@ -340,6 +342,21 @@ std::string ProgramSession::start_program(){
         PA_CURRENT_FUNCTION,
         "Invalid State: " + std::to_string((int)state)
     );
+}
+JsonValue ProgramSession::current_options() const{
+    return m_instance->to_json();
+}
+std::string ProgramSession::set_options(const JsonObject& changes, std::vector<std::string>& errors){
+    //  Under the lock, so the program can't start meanwhile.
+    std::lock_guard<Mutex> lg(m_lock);
+    std::string error = program_busy_error(identifier(), current_state());
+    if (!error.empty()){
+        return error;
+    }
+    errors = apply_option_changes(m_instance->options(), changes, [this]{
+        return m_instance->check_validity();
+    });
+    return "";
 }
 std::string ProgramSession::stop_program(){
     m_logger.log("Received Stop Request");

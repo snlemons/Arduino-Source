@@ -60,20 +60,7 @@ std::vector<AgentProgramInfo> read_program_lists(){
 
 //  The tracked program that is open, with its tracker id, or nothing.
 std::optional<std::pair<uint64_t, ProgramTrackingState>> open_tracked_program(){
-    //  The main window has one panel open, so normally one program is
-    //  tracked. While a panel replaces another, both are: the new panel's
-    //  program is made, and so tracked, before the old panel is closed
-    //  (PanelListWidget::handle_panel_clicked(), then MainWindow::load_panel()).
-    //  The tracker's ids only rise, so the highest id is the program that is
-    //  open or about to be. Programs still being built or already being
-    //  destroyed aren't controllable, and don't count.
-    std::map<uint64_t, ProgramTrackingState> programs = ProgramTracker::instance().all_programs();
-    for (auto iter = programs.rbegin(); iter != programs.rend(); ++iter){
-        if (iter->second.controllable){
-            return *iter;
-        }
-    }
-    return std::nullopt;
+    return ProgramTracker::instance().open_program_state();
 }
 
 //  ProgramTracker::start_program() or stop_program() on "program_id", if it

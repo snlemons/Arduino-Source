@@ -142,6 +142,8 @@ file(GLOB CORE_LIBRARY_SOURCES
     ../Common/Cpp/Options/ColorOption.h
     ../Common/Cpp/Options/ConfigOption.cpp
     ../Common/Cpp/Options/ConfigOption.h
+    ../Common/Cpp/Options/ConfigOptionChanges.cpp
+    ../Common/Cpp/Options/ConfigOptionChanges.h
     ../Common/Cpp/Options/EditableTableOption.cpp
     ../Common/Cpp/Options/EditableTableOption.h
     ../Common/Cpp/Options/EnumDropdownDatabase.cpp

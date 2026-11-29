@@ -15,6 +15,7 @@
 #include <thread>
 #include "Common/Cpp/Concurrency/AsyncTask.h"
 #include "Common/Cpp/Concurrency/ThreadPool.h"
+#include "Common/Cpp/Json/JsonTools.h"
 #include "Common/Cpp/ScopeExit.h"
 #include "Common/Cpp/TestRunners/UnitTestDatabase.h"
 #include "Integrations/ProgramTracker.h"
@@ -375,6 +376,11 @@ public:
     std::atomic<bool> hold_stop{false};     //  async_stop() waits while it is true
     std::atomic<size_t> start_calls{0};
     std::atomic<size_t> stop_calls{0};
+    //  Not reached: the tests have no GUI thread to read or change them on.
+    virtual JsonValue current_options() const override{ return JsonValue(); }
+    virtual std::string set_options(const JsonObject&, std::vector<std::string>&) override{
+        return "the test program's options can't be changed";
+    }
 
 private:
     const std::string m_identifier;

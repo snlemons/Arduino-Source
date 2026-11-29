@@ -4,6 +4,10 @@
  *
  */
 
+#include <exception>
+#include "Common/Cpp/Exceptions.h"
+#include "Common/Cpp/Json/JsonObject.h"
+#include "Common/Cpp/Json/JsonValue.h"
 #include "Common/Cpp/ScopeExit.h"
 #include "CommonFramework/Logging/Logger.h"
 #include "CommonFramework/ImageTypes/ImageRGB32.h"
@@ -41,21 +45,41 @@ struct ProgramTracker::ProgramData{
 };
 
 
+ProgramTrackingState ProgramTracker::tracking_state(const ProgramData& data){
+    return ProgramTrackingState{
+        data.program.identifier(),
+        data.console_ids,
+        data.program.last_state_change(),
+        data.program.current_state(),
+        data.program.current_stats(),
+        data.program.last_stop(),
+        data.controllable
+    };
+}
 std::map<uint64_t, ProgramTrackingState> ProgramTracker::all_programs(){
     std::lock_guard<Mutex> lg(m_lock);
     std::map<uint64_t, ProgramTrackingState> info;
     for (const auto& item : m_programs){
-        info[item.first] = ProgramTrackingState{
-            item.second->program.identifier(),
-            item.second->console_ids,
-            item.second->program.last_state_change(),
-            item.second->program.current_state(),
-            item.second->program.current_stats(),
-            item.second->program.last_stop(),
-            item.second->controllable
-        };
+        info[item.first] = tracking_state(*item.second);
     }
     return info;
+}
+
+std::pair<uint64_t, ProgramTracker::ProgramData*> ProgramTracker::find_open_program(){
+    for (auto iter = m_programs.rbegin(); iter != m_programs.rend(); ++iter){
+        if (iter->second->controllable){
+            return {iter->first, iter->second.get()};
+        }
+    }
+    return {0, nullptr};
+}
+std::optional<std::pair<uint64_t, ProgramTrackingState>> ProgramTracker::open_program_state(){
+    std::lock_guard<Mutex> lg(m_lock);
+    std::pair<uint64_t, ProgramData*> program = find_open_program();
+    if (program.second == nullptr){
+        return std::nullopt;
+    }
+    return std::make_pair(program.first, tracking_state(*program.second));
 }
 
 std::string ProgramTracker::make_header(const std::string& function_name, uint64_t id){
@@ -231,6 +255,8 @@ struct ProgramTracker::GuiTask{
 const std::string NESTED_EVENT_LOOP_ERROR =
     "a modal dialog box or other nested event loop is open in SerialPrograms; ask the user to close it, then try again";
 
+const std::string NO_OPEN_PROGRAM_ERROR = "no program is open; open one with open_program";
+
 std::string program_busy_error(const std::string& identifier, ProgramState state){
     switch (state){
     case ProgramState::RUNNING:
@@ -317,7 +343,7 @@ std::string ProgramTracker::run_on_gui_thread(
 
     //  m_lock keeps the program list alive while this posts to it:
     //  set_program_list() takes the lock.
-    m_program_list->post_to_gui_thread([this, request, task = std::move(task)]{
+    m_program_list->post_to_gui_thread([this, request, task = std::move(task), text_doing = text.doing]{
         TrackableProgramList* program_list;
         {
             std::lock_guard<Mutex> lg(m_lock);
@@ -332,8 +358,17 @@ std::string ProgramTracker::run_on_gui_thread(
             error = "SerialPrograms is closing";
         }else{
             //  The program list can't go away while the task runs: it is
-            //  only removed on this (the GUI) thread.
-            error = task(*program_list);
+            //  only removed on this (the GUI) thread. Nothing may throw
+            //  into Qt's event loop.
+            try{
+                error = task(*program_list);
+            }catch (const Exception& e){
+                error = "SerialPrograms failed while " + text_doing + ": " + e.message();
+            }catch (const std::exception& e){
+                error = "SerialPrograms failed while " + text_doing + ": " + e.what();
+            }catch (...){
+                error = "SerialPrograms failed while " + text_doing;
+            }
         }
         {
             std::lock_guard<Mutex> lg(m_lock);
@@ -361,6 +396,138 @@ std::string ProgramTracker::run_on_gui_thread(
     //  by a nested event loop that doesn't run queued calls.
     return text.not_done + " within " + waited + ": " + NESTED_EVENT_LOOP_ERROR;
 }
+
+//  What an options task on the GUI thread gives back. Shared with the task,
+//  which may outlive the call that posted it. Written before the task is
+//  marked done, under the tracker's lock, so the caller can read it after.
+struct ProgramTracker::OptionsResult{
+    std::string identifier;
+    JsonValue options;
+    std::vector<std::string> errors;
+};
+
+std::string ProgramTracker::with_open_program_options(
+    TrackableProgramList& program_list,
+    const std::string& not_done,
+    OptionsResult& result,
+    const std::function<std::string(TrackableProgram& program)>& change
+){
+    //  Code on the stack may be using the options, or be about to change
+    //  them (e.g. a "Restore Defaults" confirmation box, or an option's own
+    //  dialog box).
+    if (program_list.in_nested_event_loop()){
+        return not_done + ": " + NESTED_EVENT_LOOP_ERROR;
+    }
+    TrackableProgram* program = nullptr;
+    {
+        std::lock_guard<Mutex> lg(m_lock);
+        ProgramData* data = find_open_program().second;
+        if (data != nullptr){
+            program = &data->program;
+        }
+    }
+    if (program == nullptr){
+        return NO_OPEN_PROGRAM_ERROR;
+    }
+    //  Without m_lock: changing options runs their listeners, which
+    //  shouldn't run under the tracker's lock. The program stays
+    //  controllable meanwhile, so fully built: its panel is only built and
+    //  closed on this (the GUI) thread.
+    if (change){
+        std::string error = change(*program);
+        if (!error.empty() || !result.errors.empty()){
+            return error;
+        }
+    }
+    result.identifier = program->identifier();
+    result.options = program->current_options();
+    return "";
+}
+
+
+std::string ProgramTracker::get_options(std::string& identifier, JsonValue& options, std::chrono::milliseconds timeout){
+    std::shared_ptr<OptionsResult> result = std::make_shared<OptionsResult>();
+    std::string error = run_on_gui_thread(
+        GuiTaskText{
+            .function = "get_options",
+            .cant = "options can't be read",
+            .not_done = "the options were not read",
+            .doing = "reading the options",
+            .check = "try again",
+        },
+        nullptr,
+        [this, result](TrackableProgramList& program_list){
+            return with_open_program_options(program_list, "the options were not read", *result, nullptr);
+        },
+        timeout
+    );
+    if (error.empty()){
+        identifier = std::move(result->identifier);
+        options = std::move(result->options);
+    }
+    return error;
+}
+
+std::string ProgramTracker::set_options(
+    const JsonObject& changes,
+    std::vector<std::string>& errors,
+    std::string& identifier, JsonValue& options,
+    std::chrono::milliseconds timeout
+){
+    std::string names;
+    for (const auto& item : changes){
+        names += names.empty() ? item.first : ", " + item.first;
+    }
+    std::string header = "set_options(" + names + ")";
+    std::string error = wait_for_set_options(changes, errors, identifier, options, timeout);
+    if (!error.empty()){
+        global_logger_tagged().log("ProgramTracker::" + header + ": " + error, COLOR_RED);
+    }else if (!errors.empty()){
+        std::string rejected;
+        for (const std::string& item : errors){
+            rejected += "; " + item;
+        }
+        global_logger_tagged().log("ProgramTracker::" + header + ": nothing changed" + rejected, COLOR_RED);
+    }else{
+        global_logger_tagged().log("ProgramTracker::" + header, COLOR_BLUE);
+    }
+    return error;
+}
+std::string ProgramTracker::wait_for_set_options(
+    const JsonObject& changes,
+    std::vector<std::string>& errors,
+    std::string& identifier, JsonValue& options,
+    std::chrono::milliseconds timeout
+){
+    std::shared_ptr<const JsonObject> task_changes = std::make_shared<const JsonObject>(changes.clone());
+    std::shared_ptr<OptionsResult> result = std::make_shared<OptionsResult>();
+    std::string error = run_on_gui_thread(
+        GuiTaskText{
+            .function = "set_options",
+            .cant = "options can't be changed",
+            .not_done = "the options were not changed",
+            .doing = "changing the options",
+            .check = "check with get_options whether they changed",
+        },
+        nullptr,
+        [this, task_changes, result](TrackableProgramList& program_list){
+            return with_open_program_options(
+                program_list, "the options were not changed", *result,
+                [&](TrackableProgram& program){
+                    return program.set_options(*task_changes, result->errors);
+                }
+            );
+        },
+        timeout
+    );
+    if (error.empty()){
+        errors = std::move(result->errors);
+        identifier = std::move(result->identifier);
+        options = std::move(result->options);
+    }
+    return error;
+}
+
 void ProgramTracker::set_program_list(TrackableProgramList* program_list){
     {
         std::lock_guard<Mutex> lg(m_lock);

@@ -50,9 +50,6 @@ public:
     using std::runtime_error::runtime_error;
 };
 
-//  The error when a tool needs an open program and none is open.
-inline const std::string NO_OPEN_PROGRAM_ERROR = "no program is open; open one with open_program";
-
 //  The error when the program a tool checked is no longer the open one.
 inline const std::string PROGRAM_CHANGED_ERROR =
     "the open program changed meanwhile (the user closed it or opened another); call program_status, then try again";
