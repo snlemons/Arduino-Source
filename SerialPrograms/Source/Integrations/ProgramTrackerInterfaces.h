@@ -10,6 +10,8 @@
 #ifndef PokemonAutomation_ProgramTrackerInterfaces_H
 #define PokemonAutomation_ProgramTrackerInterfaces_H
 
+#include <functional>
+#include <string>
 #include "Common/Cpp/Time.h"
 #include "CommonFramework/Globals.h"
 
@@ -38,6 +40,18 @@ public:
 
     virtual void async_start() = 0;
     virtual void async_stop() = 0;
+};
+
+//  The program list the user opens programs from (the main window).
+class TrackableProgramList{
+public:
+    //  Any thread. Queues "task" to run on the GUI thread and returns at once.
+    //  The task never runs if the program list goes away first.
+    virtual void post_to_gui_thread(std::function<void()> task) = 0;
+
+    //  GUI thread only. Opens the program's panel as if the user had picked
+    //  it from the program list. Returns "" on success, otherwise an error.
+    virtual std::string open_program(const std::string& identifier) = 0;
 };
 
 

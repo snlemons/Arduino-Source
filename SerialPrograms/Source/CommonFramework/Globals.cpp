@@ -106,5 +106,21 @@ const std::string COMPILER_VERSION = "Unknown Compiler";
 const size_t LOG_HISTORY_LINES = 10000;
 
 
+
+const char* program_state_name(ProgramState state){
+    switch (state){
+    case ProgramState::NOT_READY:
+        return "not_ready";
+    case ProgramState::STOPPED:
+        return "stopped";
+    case ProgramState::RUNNING:
+        return "running";
+    case ProgramState::STOPPING:
+        return "stopping";
+    }
+    return "unknown";
+}
+
+
 }
 

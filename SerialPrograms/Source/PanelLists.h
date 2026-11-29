@@ -30,6 +30,10 @@ public:
     // Load the panel specified in the persistent setting.
     void load_persistent_panel();
 
+    // Open a program as if the user had picked it: show its list, select it
+    // and load its panel. Returns "" on success, otherwise an error.
+    std::string open_program(const std::string& identifier);
+
     virtual QSize sizeHint() const override;
 
 private:

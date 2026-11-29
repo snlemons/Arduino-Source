@@ -13,6 +13,7 @@
 #include "CommonFramework/Environment/SystemSleep.h"
 #include "CommonFramework/Panels/PanelTools.h"
 #include "CommonFramework/Panels/PanelSession.h"
+#include "Integrations/ProgramTrackerInterfaces.h"
 
 class QVBoxLayout;
 class QLabel;
@@ -30,6 +31,7 @@ class MainWindow
     , public PanelHolder
     , public ConfigOption::Listener
     , public SystemSleepController::Listener
+    , public TrackableProgramList
 {
 public:
     MainWindow(QWidget* parent = nullptr);
@@ -51,6 +53,11 @@ private:
         std::shared_ptr<const PanelDescriptor> descriptor,
         std::unique_ptr<PanelSession> panel
     ) override;
+
+    // implements TrackableProgramList::post_to_gui_thread()
+    virtual void post_to_gui_thread(std::function<void()> task) override;
+    // implements TrackableProgramList::open_program()
+    virtual std::string open_program(const std::string& identifier) override;
 
 private:
     // implements PanelHolder::on_busy()
