@@ -8,6 +8,7 @@
  */
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <set>
 #include <thread>
@@ -325,22 +326,57 @@ public:
     TrackedTestProgram(std::string identifier, ProgramState state)
         : m_identifier(std::move(identifier))
         , m_state(state)
+        , m_last_state_change(current_time())
         , m_id(ProgramTracker::instance().add_program(*this))
-    {}
+    {
+        ProgramTracker::instance().set_controllable(m_id, true);
+    }
     ~TrackedTestProgram(){
+        ProgramTracker::instance().set_controllable(m_id, false);
         ProgramTracker::instance().remove_program(m_id);
     }
+    virtual void add_state_listener(StateListener& listener) override{
+        m_state_listeners.add(listener);
+    }
+    virtual void remove_state_listener(StateListener& listener) override{
+        m_state_listeners.remove(listener);
+    }
     virtual const std::string& identifier() const override{ return m_identifier; }
-    virtual WallClock last_state_change() const override{ return m_created; }
-    virtual ProgramState current_state() const override{ return m_state; }
+    virtual WallClock last_state_change() const override{ return m_last_state_change.load(); }
+    virtual ProgramState current_state() const override{ return m_state.load(); }
     virtual std::string current_stats() const override{ return "Sits: 7"; }
-    virtual void async_start() override{}
-    virtual void async_stop() override{}
+    virtual std::optional<ProgramStop> last_stop() const override{ return std::nullopt; }
+    virtual std::string async_start() override{
+        start_calls++;
+        return start_error;
+    }
+    virtual std::string async_stop() override{
+        stop_calls++;
+        while (hold_stop){
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return "";
+    }
+
+    uint64_t id() const{ return m_id; }
+
+    //  Its state changing, as its program session would report it.
+    void set_state(ProgramState state){
+        m_last_state_change.store(current_time());
+        m_state.store(state);
+        m_state_listeners.run_method(&StateListener::on_state_changed);
+    }
+
+    std::string start_error;        //  what async_start() returns
+    std::atomic<bool> hold_stop{false};     //  async_stop() waits while it is true
+    std::atomic<size_t> start_calls{0};
+    std::atomic<size_t> stop_calls{0};
 
 private:
     const std::string m_identifier;
-    const ProgramState m_state;
-    const WallClock m_created = current_time();
+    std::atomic<ProgramState> m_state;
+    std::atomic<WallClock> m_last_state_change;
+    ListenerSet<StateListener> m_state_listeners;
     const uint64_t m_id;
 };
 

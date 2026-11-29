@@ -4,6 +4,7 @@
  *
  */
 
+#include "Common/Cpp/ScopeExit.h"
 #include "CommonFramework/Logging/Logger.h"
 #include "CommonFramework/ImageTypes/ImageRGB32.h"
 #include "CommonFramework/VideoPipeline/VideoFeed.h"
@@ -30,6 +31,8 @@ struct ProgramTracker::ProgramData{
     size_t system_count;
     TrackableProgram& program;
     std::vector<uint64_t> console_ids;
+    bool controllable = false;
+    size_t users = 0;   //  start_program()/stop_program() calls using it without m_lock
 
     ProgramData(size_t p_system_count, TrackableProgram& p_program)
         : system_count(p_system_count)
@@ -47,7 +50,9 @@ std::map<uint64_t, ProgramTrackingState> ProgramTracker::all_programs(){
             item.second->console_ids,
             item.second->program.last_state_change(),
             item.second->program.current_state(),
-            item.second->program.current_stats()
+            item.second->program.current_stats(),
+            item.second->program.last_stop(),
+            item.second->controllable
         };
     }
     return info;
@@ -59,7 +64,7 @@ std::string ProgramTracker::make_header(const std::string& function_name, uint64
     }
     return function_name + "(ID = " + std::to_string(id) + ")";
 }
-TrackableProgram* ProgramTracker::get_program(
+ProgramTracker::ProgramData* ProgramTracker::get_program(
     std::string& error,
     const std::string& header,
     uint64_t program_id
@@ -84,7 +89,7 @@ TrackableProgram* ProgramTracker::get_program(
         return nullptr;
     }
 
-    return &iter->second->program;
+    return iter->second.get();
 }
 TrackableConsole* ProgramTracker::get_console(
     std::string& error,
@@ -165,26 +170,51 @@ std::string ProgramTracker::reset_controller(uint64_t console_id, uint64_t contr
     error = controller->reset(false);
     return error.empty() ? "Controller was reset." : error;
 }
-std::string ProgramTracker::start_program(uint64_t program_id){
-    std::string header = make_header("start_program", program_id);
-    std::lock_guard<Mutex> lg(m_lock);
-    std::string error;
-    TrackableProgram* program = get_program(error, header, program_id);
-    if (program == nullptr){
-        return error;
-    }
-    program->async_start();
-    return "";
+std::string ProgramTracker::start_program(uint64_t program_id, std::string* program_error){
+    return run_on_program("start_program", program_id, program_error, [](TrackableProgram& program){
+        return program.async_start();
+    });
 }
-std::string ProgramTracker::stop_program(uint64_t program_id){
-    std::string header = make_header("stop_program", program_id);
-    std::lock_guard<Mutex> lg(m_lock);
-    std::string error;
-    TrackableProgram* program = get_program(error, header, program_id);
-    if (program == nullptr){
-        return error;
+std::string ProgramTracker::stop_program(uint64_t program_id, std::string* program_error){
+    return run_on_program("stop_program", program_id, program_error, [](TrackableProgram& program){
+        return program.async_stop();
+    });
+}
+std::string ProgramTracker::run_on_program(
+    const char* function_name, uint64_t program_id, std::string* program_error,
+    const std::function<std::string(TrackableProgram&)>& action
+){
+    std::string header = make_header(function_name, program_id);
+    ProgramData* data;
+    {
+        std::lock_guard<Mutex> lg(m_lock);
+        std::string error;
+        data = get_program(error, header, program_id);
+        if (data == nullptr){
+            return error;
+        }
+        if (!data->controllable){
+            error = header + ": The program is being opened or closed. Try again.";
+            global_logger_tagged().log("ProgramTracker::" + error, COLOR_RED);
+            return error;
+        }
+        data->users++;
     }
-    program->async_stop();
+    ScopeExit release([this, data]{
+        {
+            std::lock_guard<Mutex> lg(m_lock);
+            data->users--;
+        }
+        m_users_cv.notify_all();
+    });
+
+    //  Without m_lock: stopping waits for the program's run to end, and the
+    //  tracker must stay usable meanwhile (status reads, the GUI thread
+    //  closing a panel, ...). "users" keeps the program tracked until then.
+    std::string error = action(data->program);
+    if (program_error != nullptr){
+        *program_error = std::move(error);
+    }
     return "";
 }
 
@@ -312,6 +342,17 @@ void ProgramTracker::set_program_list(TrackableProgramList* program_list){
 }
 
 
+void ProgramTracker::add_state_listener(StateListener& listener){
+    m_state_listeners.add(listener);
+}
+void ProgramTracker::remove_state_listener(StateListener& listener){
+    m_state_listeners.remove(listener);
+}
+void ProgramTracker::on_state_changed(){
+    m_state_listeners.run_method(&StateListener::on_program_state_changed);
+}
+
+
 std::string ProgramTracker::run_controller_command(
     uint64_t console_id, uint64_t controller_index,
     Milliseconds duration,
@@ -351,6 +392,7 @@ std::string ProgramTracker::run_controller_command(
 
 
 uint64_t ProgramTracker::add_program(TrackableProgram& program){
+    program.add_state_listener(*this);
     std::lock_guard<Mutex> lg(m_lock);
     m_program_instance_counter++;
     m_programs.emplace(
@@ -359,9 +401,37 @@ uint64_t ProgramTracker::add_program(TrackableProgram& program){
     );
     return m_program_instance_counter;
 }
+bool ProgramTracker::set_controllable(uint64_t program_id, bool controllable){
+    std::unique_lock<Mutex> lg(m_lock);
+    auto iter = m_programs.find(program_id);
+    if (iter == m_programs.end()){
+        return false;
+    }
+    bool was_controllable = iter->second->controllable;
+    iter->second->controllable = controllable;
+    if (!controllable){
+        m_users_cv.wait(lg, [&]{
+            return iter->second->users == 0;
+        });
+    }
+    return was_controllable;
+}
 void ProgramTracker::remove_program(uint64_t program_id){
-    std::lock_guard<Mutex> lg(m_lock);
-    m_programs.erase(program_id);
+    TrackableProgram* program;
+    {
+        std::unique_lock<Mutex> lg(m_lock);
+        auto iter = m_programs.find(program_id);
+        if (iter == m_programs.end()){
+            return;
+        }
+        //  Wait for a start or stop that is using it (see run_on_program()).
+        m_users_cv.wait(lg, [&]{
+            return iter->second->users == 0;
+        });
+        program = &iter->second->program;
+        m_programs.erase(iter);
+    }
+    program->remove_state_listener(*this);
 }
 uint64_t ProgramTracker::add_console(uint64_t program_id, TrackableConsole& console){
     std::lock_guard<Mutex> lg(m_lock);

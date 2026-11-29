@@ -11,7 +11,9 @@
 #define PokemonAutomation_ProgramTrackerInterfaces_H
 
 #include <functional>
+#include <optional>
 #include <string>
+#include <utility>
 #include "Common/Cpp/Time.h"
 #include "CommonFramework/Globals.h"
 
@@ -31,15 +33,47 @@ public:
     virtual ControllerSession& controller(size_t index) noexcept = 0;
 };
 
+//  How a program's run ended.
+enum class ProgramStopReason{
+    FINISHED,           //  It ended by itself, e.g. Bench Sit stopping on a shiny.
+    STOPPED,            //  It was cancelled: by a stop request (the Stop button,
+                        //  the agent API or Discord) or its panel closing.
+    PROGRAM_ERROR,      //  An error ended it.
+};
+struct ProgramStop{
+    explicit ProgramStop(ProgramStopReason p_reason, std::string p_message = "")
+        : reason(p_reason)
+        , message(std::move(p_message))
+    {}
+
+    ProgramStopReason reason;
+    std::string message;    //  The error, or why it finished early. May be empty.
+    WallClock time;         //  When it stopped. Set when the run ends.
+};
+
 class TrackableProgram{
 public:
+    //  Told whenever the program's state changes, on the thread that changed
+    //  it, which may hold the program's lock: return quickly, and don't call
+    //  the program.
+    struct StateListener{
+        virtual void on_state_changed() = 0;
+    };
+    virtual void add_state_listener(StateListener& listener) = 0;
+    virtual void remove_state_listener(StateListener& listener) = 0;
+
     virtual const std::string& identifier() const = 0;
     virtual WallClock last_state_change() const = 0;
     virtual ProgramState current_state() const = 0;
     virtual std::string current_stats() const = 0;
 
-    virtual void async_start() = 0;
-    virtual void async_stop() = 0;
+    //  How its latest run ended. Nothing while it runs, and before its first
+    //  run since its panel opened.
+    virtual std::optional<ProgramStop> last_stop() const = 0;
+
+    //  Return "" on success, otherwise why it didn't start or stop.
+    virtual std::string async_start() = 0;
+    virtual std::string async_stop() = 0;
 };
 
 //  Another program can't be opened while the open one is running or

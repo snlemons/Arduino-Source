@@ -19,6 +19,7 @@ bool ConsoleProgramSession::try_shutdown(){
     return m_system.try_shutdown();
 }
 ConsoleProgramSession::~ConsoleProgramSession(){
+    end_tracker_control();
     blocking_shutdown(
         logger(),
         "ConsoleProgramSession",
@@ -46,6 +47,7 @@ ConsoleProgramSession::ConsoleProgramSession(
     )
 {
     m_instance = descriptor.make_instance(m_system);
+    allow_tracker_control();
 }
 ConfigOption& ConsoleProgramSession::options(){
     return m_instance->options();

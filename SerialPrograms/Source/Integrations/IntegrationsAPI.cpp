@@ -100,6 +100,10 @@ void pai_reset_controller(DllSafeString& error, uint64_t console_id, uint64_t co
     error = ProgramTracker::instance().reset_controller(console_id, controller_index);
 }
 
+//  These report the tracker's errors only (e.g. no such program), not the
+//  program's own (e.g. invalid options, or already running), so the Discord
+//  bot's replies are as they were. ProgramTracker::start_program() and
+//  stop_program() can return the program's error too, for better replies.
 void pai_start_program(DllSafeString& error, uint64_t program_id){
     error = ProgramTracker::instance().start_program(program_id);
 }
