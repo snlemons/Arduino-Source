@@ -49,7 +49,10 @@ The tools, their argument schemas and the instructions sent to agents are define
 |---|---|
 | `list_programs` | Every program in the program lists (settings panels are left out). Returns `{"programs": [...], "count": N}`; each program has `identifier` (how other tools name it), `display_name`, `category` (the descriptor's category, e.g. "Pokémon LZA") and `section` (the heading it is listed under, e.g. "Shiny Hunting"; may be empty). |
 | `open_program` | `{"identifier": "..."}`. Opens that program exactly as if you had picked it from the program list (its list is shown, it is selected, and its panel loads with its saved settings), on the GUI thread. Opening the program that is already open keeps it as it is. Refused, leaving the open panel as it is, for an identifier `list_programs` doesn't list, while the open program is running or stopping, and while a modal dialog box or other nested event loop is open in SerialPrograms (the error asks the agent to have the user close it; popups and modeless windows don't block it). Returns the program's status, as `program_status` does. |
-| `program_status` | The open program: `identifier`, `state` (`stopped`, `running`, `stopping` or `not_ready`), `stats` (the stats text its panel shows) and `last_state_change` (UTC, e.g. `2026-11-29T10:15:00.123Z`). An error if no program is open (e.g. the Settings panel is shown). |
+| `program_status` | The open program: `identifier`, `state` (`stopped`, `running`, `stopping` or `not_ready`), `stats` (the stats text its panel shows), `last_state_change` (UTC, e.g. `2026-11-29T10:15:00.123Z`) and `last_stop`: how its latest run ended (`reason`: `finished`, `stopped` or `error`; `message`: the error, or why it finished early; `time`), or `null` while it runs and before its first run. An error if no program is open (e.g. the Settings panel is shown). |
+| `start_program` | Starts the open program as its Start button does. Returns its status plus `changed`. Already running: nothing changes (`changed: false` and a `note`). Refused while it is stopping or loading, if the open program changed since the tool checked it, and when it can't start (e.g. an invalid option), with the program's reason; unlike the Start button, that shows no error box. |
+| `stop_program` | Stops the open program as its Stop button does, and returns once its run has ended. Its state may still be `stopping` (with no `last_stop` yet) for a moment: `wait_for_program` shows the final state. Returns its status plus `changed`. Not running, or already stopping: nothing changes (`changed: false` and a `note`). |
+| `wait_for_program` | `{"timeout_s": N}`. Returns as soon as the open program's state changes (or another program is opened), or after `timeout_s`: its status plus `changed` (`false` on a timeout, with a `note`) and `timeout_s` (the one used). At most 240 s: a larger `timeout_s` is clamped, and the result has `clamped_from`. The cap stays under the 300 s read timeout of common MCP clients; long hunts are checked on a schedule instead. |
 
 ## Code
 
@@ -67,6 +70,7 @@ layer is upstream's Qt-free `Common/Cpp/HttpServer`.
 | `AgentServer_ProgramBackend.*` | The production backend. |
 | `AgentServer_Defaults.h` | The default bind address and port, shared by the service and the settings. |
 | `AgentServer_RandomHex.*` | Random session IDs and access tokens. |
+| `AgentServer_StateChangeSignal.*` | What `wait_for_program` waits on: each backend notifies it on state changes; the service cancels it when it stops. |
 | `AgentServer_FakeBackend.h` | The fake backend for the tests. |
 | `AgentServer_TestHarness.*`, `AgentServer_Tests.*`, `agent_mcp_client_check.py` | The tests (see below). |
 | `../AgentServiceSettings.*` | The "Agent API (MCP)" Global Settings group. |
@@ -102,6 +106,31 @@ the Discord integration does:
   the request. `Common/Qt/EventDepthApplication.h` (the app's
   `QApplication`) counts nested event handling, which also catches native
   dialogs that run no `QEventLoop`.
+- `start_program` and `stop_program` call `ProgramTracker::start_program()` and
+  `stop_program()`, as the Discord bot's commands do, on the HTTP handler's
+  thread: the program session is thread-safe, and tells its panel about the new
+  state on the GUI thread. The tools check the state first (already running,
+  stopping, ...), then act on the same program (its tracker id, the status's
+  `program_id`); the session checks its state again under its own lock, and its
+  error (e.g. invalid options, from `check_validity()`) comes back as a tool
+  error. Unlike the Start button, a failed start shows no error box: it would
+  block the agent's next `open_program` until the user closed it.
+  `stop_program` waits for the run to end, as the Stop button does, but
+  without the tracker's lock: the tracker marks the program in use, and
+  `remove_program()` waits for that, so status reads, waits and the GUI thread
+  aren't held up meanwhile. (The Discord bot still only reports the tracker's
+  own errors, as before.)
+- `last_stop` comes from `ProgramSession::run_program()`: a normal end or a
+  `ProgramFinishedException` (its message) is `finished`, a cancel (Stop
+  button, Discord, `stop_program`, or the panel closing) is `stopped`,
+  and any other exception is `error` with the message the error box shows.
+- `wait_for_program` waits on the backend's `StateChangeSignal`, which the
+  program tracker's state listeners notify (the tracker subscribes to each
+  program's `TrackableProgram::StateListener`s, which `ProgramSession::set_state()`
+  runs). Any tracked program wakes it, so it waits on until the open program's
+  id, state or `last_state_change` differ from the call's start. It never
+  touches the GUI thread or holds the tracker's lock while waiting. Stopping the service cancels the signal first, so waits in flight end
+  at once instead of holding up the app's exit for minutes.
 
 Adding a tool: add it to `AgentTools.json`, add what it needs to `AgentBackend` (and
 both backends), add it to the table in `AgentServer_Tools.cpp`, and add tests.
@@ -121,7 +150,12 @@ token, session ID and protocol-version headers, as an agent does. The tests chec
 the replies, the log and what the fake backend saw. Covered: the handshake and tool
 list, `list_programs` (fake and real program lists), `open_program` (known,
 already open, unknown, while running or stopping, and without a main window),
-`program_status` (none open, state, stats and time), the token, Host (including a
+`program_status` (none open, state, stats and time), `start_program` and
+`stop_program` (start, stop, already running, already stopped, stopping,
+loading, invalid options, and through the program tracker), `wait_for_program`
+(a change, a program ending by itself on a "shiny" or an error with its final
+stats and `last_stop`, a timeout, the cap, bad timeouts, ending when the service
+stops, and a tracker state change), the token, Host (including a
 missing or empty one) and Origin checks, concurrent connections, session idle
 expiry, service start/restart/stop, and that `AgentTools.json` and
 `AgentServer_Tools.cpp` list the same tools.
@@ -141,7 +175,9 @@ The exit code is 0 when all pass. The other command-line tests need the
 
 `agent_mcp_client_check.py` connects with the official MCP Python SDK
 (`pip install mcp`) and checks `initialize`, `tools/list`, `list_programs`,
-`open_program` and `program_status` (including their errors), two tool calls at once, a notification and a ping during a tool call, and a second
+`open_program` and `program_status` (including their errors), `start_program`,
+`stop_program` and `wait_for_program` (a timeout, a wait above the cap that a
+concurrent `stop_program` ends, and the harmless repeats), two tool calls at once, a notification and a ping during a tool call, and a second
 session. It starts the app's agent test server itself:
 
 ```

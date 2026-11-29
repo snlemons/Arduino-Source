@@ -17,7 +17,8 @@
         "- Call `list_programs` to see which programs exist. Programs are named by their `identifier`, e.g. \"PokemonLZA:ShinyHunt-BenchSit\".",
         "- `open_program` opens one in SerialPrograms, as if the user had picked it, and `program_status` shows the open program's state and stats. Only one program is open at a time, and another can't be opened while it runs.",
         "- Never release, trade or delete Pokemon, and never save over anything, except as part of a program's own documented behavior.",
-        "- Every tool call is shown to the user in SerialPrograms and written to its log."
+        "- Every tool call is shown to the user in SerialPrograms and written to its log.",
+        "- `start_program` and `stop_program` start and stop the open program, as its Start/Stop button does. Programs such as shiny hunts can run for hours, so check on one with `wait_for_program` from time to time (it returns when the state changes, or after at most 240 s) instead of keeping one call open. Once a program has stopped, `last_stop` says why: `finished` (it ended by itself, e.g. Bench Sit stopping on a shiny), `stopped` (a stop request, or its panel closing) or `error` (with the error message)."
     ],
     "definitions": {},
     "tools": [
@@ -43,8 +44,33 @@
         {
             "name": "program_status",
             "hosts": ["app"],
-            "description": "The open program's status: identifier, state (\"stopped\", \"running\", \"stopping\" or \"not_ready\"), stats (the stats text its panel shows; empty before its first run) and last_state_change (UTC, e.g. \"2026-11-29T10:15:00.123Z\"). An error if no program is open.",
+            "description": "The open program's status: identifier, state (\"stopped\", \"running\", \"stopping\" or \"not_ready\"), stats (the stats text its panel shows; empty before its first run), last_state_change (UTC, e.g. \"2026-11-29T10:15:00.123Z\") and last_stop: how its latest run ended, or null while it runs and before its first run. last_stop has reason (\"finished\": it ended by itself, e.g. Bench Sit stopping on a shiny; \"stopped\": it was cancelled, by a stop request (the Stop button, stop_program or Discord) or its panel closing; \"error\": an error ended it), message (the error, or why it finished early; may be empty) and time (UTC). An error if no program is open.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+        },
+        {
+            "name": "start_program",
+            "hosts": ["app"],
+            "description": "Start the open program, exactly as its Start button does: it runs with the options and console setup its panel shows, and the panel shows it running. Returns its status (like program_status) plus changed: true. If it is already running, nothing changes: changed is false and note says so. Refused while it is stopping or still loading (call wait_for_program, then try again), if the open program changed since you checked it, and if it can't start, e.g. because an option is invalid: the error gives the program's reason. Unlike the Start button, a refused start shows no error box in SerialPrograms (it would block your next open_program until the user closed it): the reason is only in this tool's result and the log.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+        },
+        {
+            "name": "stop_program",
+            "hosts": ["app"],
+            "description": "Stop the open program, exactly as its Stop button does, and return once its run has ended. Returns its status (like program_status) plus changed: true. Its state may still be \"stopping\", with last_stop still null, for a moment while it saves its stats: call wait_for_program to see the final state and last_stop (reason \"stopped\"). If it isn't running, or is already stopping, nothing changes: changed is false and note says so.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+        },
+        {
+            "name": "wait_for_program",
+            "hosts": ["app"],
+            "description": "Wait until the open program's state changes (e.g. a running hunt stops on a shiny or an error, or the user starts or stops it) or another program is opened, at most timeout_s seconds, then return its status (like program_status) plus changed (true if the state changed, false on a timeout, with a note) and timeout_s (the timeout used). The longest wait is 240 s: a larger timeout_s is clamped to 240, and the result then has clamped_from (the timeout_s you asked for). For a long hunt, call it again, or schedule a check, instead of waiting longer. An error if no program is open, and if the agent API shuts down during the wait.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "timeout_s": {"type": "number", "minimum": 0, "description": "The longest to wait, in seconds (at most 240; larger values are clamped)."}
+                },
+                "required": ["timeout_s"],
+                "additionalProperties": false
+            }
         }
     ]
 }

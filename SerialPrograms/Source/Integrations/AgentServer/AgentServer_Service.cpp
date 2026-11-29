@@ -9,6 +9,7 @@
 #include "Common/Cpp/Time.h"
 #include "Common/Cpp/HttpServer/HttpServer.h"
 #include "Common/Cpp/Logging/AbstractLogger.h"
+#include "AgentServer_Backend.h"
 #include "AgentServer_Service.h"
 
 namespace PokemonAutomation{
@@ -71,6 +72,7 @@ bool is_ipv4_address(const std::string& text){
 AgentService::AgentService(Logger& logger, ThreadPool& thread_pool, AgentBackend& backend)
     : m_logger(logger)
     , m_thread_pool(thread_pool)
+    , m_backend(backend)
     , m_tools(backend)
 {}
 AgentService::~AgentService(){
@@ -118,6 +120,7 @@ std::string AgentService::start(const AgentServiceConfig& config){
 
         std::unique_ptr<HttpServer> http;
         if (mcp){
+            m_backend.program_state_changes().set_cancelled(false);
             {
                 std::lock_guard<Mutex> llg(m_listen_lock);
                 m_listen_finished = false;
@@ -180,6 +183,8 @@ void AgentService::stop(){
 void AgentService::stop_locked(){
     if (m_http){
         //  Waits for the requests in flight, which may still use m_mcp.
+        //  wait_for_program can take minutes, so end those first.
+        m_backend.program_state_changes().set_cancelled(true);
         shut_down(*m_http);
         m_http.reset();
     }

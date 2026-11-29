@@ -37,6 +37,8 @@
 #include <vector>
 #include "Common/Cpp/Time.h"
 #include "CommonFramework/Globals.h"
+#include "Integrations/ProgramTrackerInterfaces.h"
+#include "AgentServer_StateChangeSignal.h"
 
 namespace PokemonAutomation{
 namespace AgentServer{
@@ -47,6 +49,13 @@ class AgentToolError : public std::runtime_error{
 public:
     using std::runtime_error::runtime_error;
 };
+
+//  The error when a tool needs an open program and none is open.
+inline const std::string NO_OPEN_PROGRAM_ERROR = "no program is open; open one with open_program";
+
+//  The error when the program a tool checked is no longer the open one.
+inline const std::string PROGRAM_CHANGED_ERROR =
+    "the open program changed meanwhile (the user closed it or opened another); call program_status, then try again";
 
 
 //  One program in the app's program lists.
@@ -64,6 +73,11 @@ struct AgentProgramStatus{
     ProgramState state;
     std::string stats;          //  the stats text the panel shows; may be empty
     WallClock last_state_change;
+    std::optional<ProgramStop> last_stop;   //  how its latest run ended; nothing while it runs
+
+    //  Which opening of a program this is: it changes when another program
+    //  is opened, or this one is opened again.
+    uint64_t program_id;
 };
 
 
@@ -84,6 +98,19 @@ public:
 
     //  The open program, or nothing if no program is open.
     virtual std::optional<AgentProgramStatus> program_status() const = 0;
+
+    //  Start or stop the open program "program_id" (from its status) as its
+    //  Start/Stop button does. Throw AgentToolError with the reason if it
+    //  didn't start (e.g. its options are invalid, or it isn't stopped) or
+    //  stop (it isn't running), and PROGRAM_CHANGED_ERROR if it isn't the
+    //  open program any more. stop_program() returns once the program's run
+    //  has ended.
+    virtual void start_program(uint64_t program_id) = 0;
+    virtual void stop_program(uint64_t program_id) = 0;
+
+    //  Notified whenever a program's state changes. That may be another
+    //  program than the open one (e.g. while one panel replaces another).
+    virtual StateChangeSignal& program_state_changes() = 0;
 };
 
 
