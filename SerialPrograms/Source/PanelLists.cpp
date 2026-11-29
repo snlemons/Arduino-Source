@@ -126,17 +126,17 @@ std::string ProgramSelect::open_program(const std::string& identifier){
     if (m_locked){
         return "the program list is locked while a program runs";
     }
-    if (m_program_lists.empty()){
+    if (m_list_index_by_identifier.empty()){
         for (size_t index = 0; index < m_lists.size(); index++){
             for (const PanelEntry& entry : m_lists[index]->make_panels()){
                 if (entry.descriptor != nullptr){
-                    m_program_lists.emplace(entry.descriptor->identifier(), index);
+                    m_list_index_by_identifier.emplace(entry.descriptor->identifier(), index);
                 }
             }
         }
     }
-    auto iter = m_program_lists.find(identifier);
-    if (iter == m_program_lists.end()){
+    auto iter = m_list_index_by_identifier.find(identifier);
+    if (iter == m_list_index_by_identifier.end()){
         return "unknown program identifier '" + identifier + "'";
     }
     const PanelListDescriptor& list = *m_lists[iter->second];

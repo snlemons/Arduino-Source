@@ -30,7 +30,7 @@
         {
             "name": "open_program",
             "hosts": ["app"],
-            "description": "Open a program in SerialPrograms, exactly as if the user had picked it from the program list: its panel replaces the open one and loads the program's saved settings (console, controller, capture card and options). Opening the program that is already open keeps it as it is. Refused while the open program is running or stopping. Returns the opened program's status, like program_status.",
+            "description": "Open a program in SerialPrograms, exactly as if the user had picked it from the program list: its panel replaces the open one and loads the program's saved settings (console, controller, capture card and options). Opening the program that is already open keeps it as it is. Refused while the open program is running or stopping, and while a modal dialog box or other nested event loop is open in SerialPrograms: you can't close it, so ask the user to close it, then try again. Returns the opened program's status, like program_status.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

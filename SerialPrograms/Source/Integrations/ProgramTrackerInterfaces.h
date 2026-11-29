@@ -42,6 +42,15 @@ public:
     virtual void async_stop() = 0;
 };
 
+//  Another program can't be opened while the open one is running or
+//  stopping. Returns the error that says so, or "" if "state" allows it.
+std::string program_busy_error(const std::string& identifier, ProgramState state);
+
+//  Why the GUI thread can't open a program now: it is inside a nested event
+//  loop (see TrackableProgramList::open_program()).
+extern const std::string NESTED_EVENT_LOOP_ERROR;
+
+
 //  The program list the user opens programs from (the main window).
 class TrackableProgramList{
 public:
@@ -50,7 +59,10 @@ public:
     virtual void post_to_gui_thread(std::function<void()> task) = 0;
 
     //  GUI thread only. Opens the program's panel as if the user had picked
-    //  it from the program list. Returns "" on success, otherwise an error.
+    //  it from the program list. Returns "" on success, otherwise an error:
+    //  NESTED_EVENT_LOOP_ERROR when called from inside a nested event loop
+    //  (a modal dialog box, a native file dialog, processEvents()), whose
+    //  code may be using the panel that would be replaced.
     virtual std::string open_program(const std::string& identifier) = 0;
 };
 

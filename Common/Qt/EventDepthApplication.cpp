@@ -4,7 +4,6 @@
  *
  */
 
-#include "Common/Cpp/ScopeExit.h"
 #include "EventDepthApplication.h"
 
 namespace PokemonAutomation{
@@ -12,15 +11,24 @@ namespace PokemonAutomation{
 
 
 namespace{
-    thread_local size_t t_event_depth = 0;
+
+thread_local size_t t_event_depth = 0;
+
+//  Counts one event for as long as it is handled, even if handling throws.
+struct EventDepthScope{
+    EventDepthScope(){
+        t_event_depth++;
+    }
+    ~EventDepthScope(){
+        t_event_depth--;
+    }
+};
+
 }
 
 
 bool EventDepthApplication::notify(QObject* receiver, QEvent* event){
-    t_event_depth++;
-    ScopeExit decrement([]{
-        t_event_depth--;
-    });
+    EventDepthScope scope;
     return QApplication::notify(receiver, event);
 }
 

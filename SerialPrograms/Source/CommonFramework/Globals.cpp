@@ -120,16 +120,6 @@ const char* program_state_name(ProgramState state){
     }
     return "unknown";
 }
-std::string program_busy_error(const std::string& identifier, ProgramState state){
-    switch (state){
-    case ProgramState::RUNNING:
-        return "program '" + identifier + "' is running; stop it first";
-    case ProgramState::STOPPING:
-        return "program '" + identifier + "' is stopping; wait until it has stopped";
-    default:
-        return "";
-    }
-}
 
 
 }

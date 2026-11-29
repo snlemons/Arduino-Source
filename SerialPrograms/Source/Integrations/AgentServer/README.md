@@ -48,7 +48,7 @@ The tools, their argument schemas and the instructions sent to agents are define
 | Tool | What it does |
 |---|---|
 | `list_programs` | Every program in the program lists (settings panels are left out). Returns `{"programs": [...], "count": N}`; each program has `identifier` (how other tools name it), `display_name`, `category` (the descriptor's category, e.g. "Pokémon LZA") and `section` (the heading it is listed under, e.g. "Shiny Hunting"; may be empty). |
-| `open_program` | `{"identifier": "..."}`. Opens that program exactly as if you had picked it from the program list (its list is shown, it is selected, and its panel loads with its saved settings), on the GUI thread. Opening the program that is already open keeps it as it is. Refused, leaving the open panel as it is, for an identifier `list_programs` doesn't list, while the open program is running or stopping, and while a dialog box or menu is open. Returns the program's status, as `program_status` does. |
+| `open_program` | `{"identifier": "..."}`. Opens that program exactly as if you had picked it from the program list (its list is shown, it is selected, and its panel loads with its saved settings), on the GUI thread. Opening the program that is already open keeps it as it is. Refused, leaving the open panel as it is, for an identifier `list_programs` doesn't list, while the open program is running or stopping, and while a modal dialog box or other nested event loop is open in SerialPrograms (the error asks the agent to have the user close it; popups and modeless windows don't block it). Returns the program's status, as `program_status` does. |
 | `program_status` | The open program: `identifier`, `state` (`stopped`, `running`, `stopping` or `not_ready`), `stats` (the stats text its panel shows) and `last_state_change` (UTC, e.g. `2026-11-29T10:15:00.123Z`). An error if no program is open (e.g. the Settings panel is shown). |
 
 ## Code
@@ -95,9 +95,11 @@ the Discord integration does:
   early if the main window closes. While a program is running or stopping, the
   request is refused both before it is posted and again on the GUI thread.
 - The GUI thread opens the program only from the app's main event loop. Inside
-  a nested one (a dialog box, a menu, a native file dialog, `processEvents()`),
-  the code that opened it may be using the panel that would be replaced, so
-  the request is refused. `Common/Qt/EventDepthApplication.h` (the app's
+  a nested one (a modal dialog box, a menu run with `exec()`, a native file
+  dialog, `processEvents()`), the code that opened it may be using the panel
+  that would be replaced, so the request is refused. A timeout gives the same
+  advice, since a nested loop is the likely reason the GUI thread didn't get to
+  the request. `Common/Qt/EventDepthApplication.h` (the app's
   `QApplication`) counts nested event handling, which also catches native
   dialogs that run no `QEventLoop`.
 

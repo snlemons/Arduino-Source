@@ -19,6 +19,7 @@
 #include <thread>
 #include <vector>
 #include "Common/Cpp/Concurrency/Mutex.h"
+#include "Integrations/ProgramTrackerInterfaces.h"
 #include "AgentServer_Backend.h"
 
 namespace PokemonAutomation{

@@ -48,7 +48,7 @@ private:
 
     //  Program identifier -> index of the list it is in. Filled on the first
     //  open_program() call.
-    std::map<std::string, size_t> m_program_lists;
+    std::map<std::string, size_t> m_list_index_by_identifier;
 
     QComboBox* m_dropdown;
 

@@ -198,7 +198,22 @@ struct ProgramTracker::OpenRequest{
     std::string error;
 };
 
-std::string ProgramTracker::busy_program_error(){
+const std::string NESTED_EVENT_LOOP_ERROR =
+    "a modal dialog box or other nested event loop is open in SerialPrograms; ask the user to close it, then try again";
+
+std::string program_busy_error(const std::string& identifier, ProgramState state){
+    switch (state){
+    case ProgramState::RUNNING:
+        return "program '" + identifier + "' is running; stop it first";
+    case ProgramState::STOPPING:
+        return "program '" + identifier + "' is stopping; wait until it has stopped";
+    default:
+        return "";
+    }
+}
+
+
+std::string ProgramTracker::first_program_busy_error(){
     for (const auto& item : m_programs){
         const TrackableProgram& program = item.second->program;
         std::string error = program_busy_error(program.identifier(), program.current_state());
@@ -230,7 +245,7 @@ std::string ProgramTracker::wait_for_open_program(const std::string& identifier,
         //  Waiting here would hold up the GUI thread, which opens the program.
         return "open_program() can't be called on the GUI thread";
     }
-    std::string error = busy_program_error();
+    std::string error = first_program_busy_error();
     if (!error.empty()){
         return error;
     }
@@ -247,15 +262,18 @@ std::string ProgramTracker::wait_for_open_program(const std::string& identifier,
     if (request->done){
         return request->error;
     }
-    std::string reason = m_program_list == nullptr
-        ? "SerialPrograms is closing"
-        : "SerialPrograms is busy (is a dialog box open?)";
+    std::string waited = std::to_string(std::chrono::duration_cast<std::chrono::seconds>(timeout).count()) + " s";
     if (request->started){
-        return reason + "; it hasn't finished opening program '" + identifier + "', so check whether it opened";
+        return "SerialPrograms hasn't finished opening program '" + identifier + "' after " + waited +
+            "; check with program_status whether it opened";
     }
     request->abandoned = true;
-    return reason + "; program '" + identifier + "' was not opened after waiting " +
-        std::to_string(std::chrono::duration_cast<std::chrono::seconds>(timeout).count()) + " s";
+    if (m_program_list == nullptr){
+        return "SerialPrograms is closing; program '" + identifier + "' was not opened";
+    }
+    //  The GUI thread didn't get to the request: it is held up, most likely
+    //  by a nested event loop that doesn't run queued calls.
+    return "program '" + identifier + "' was not opened within " + waited + ": " + NESTED_EVENT_LOOP_ERROR;
 }
 void ProgramTracker::run_open_request(OpenRequest& request, const std::string& identifier){
     TrackableProgramList* program_list;
@@ -267,7 +285,7 @@ void ProgramTracker::run_open_request(OpenRequest& request, const std::string& i
         }
         request.started = true;
         program_list = m_program_list;
-        error = busy_program_error();
+        error = first_program_busy_error();
     }
     if (program_list == nullptr){
         error = "SerialPrograms is closing";

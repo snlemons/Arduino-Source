@@ -119,9 +119,9 @@ private:
     //  GUI thread: runs an open_program() request.
     void run_open_request(OpenRequest& request, const std::string& identifier);
 
-    //  Under m_lock. The program_busy_error() of the first busy program, or
-    //  "" if none is busy.
-    std::string busy_program_error();
+    //  Under m_lock. The program_busy_error() of the first running or
+    //  stopping program, or "" if there is none.
+    std::string first_program_busy_error();
 
 
 private:

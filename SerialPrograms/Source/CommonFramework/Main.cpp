@@ -96,14 +96,13 @@ FileLogger& global_file_logger(){
 int run_program(int argc, char *argv[]){
 //    qputenv("QT_RHI_BACKEND", "opengl");
 
-    //  EventDepthApplication: lets the agent API's open_program tell when the
-    //  GUI thread is inside a dialog box or another nested event loop.
 #if defined(__APPLE__)
     Filesystem::set_startup_profile(argc, argv);
-    EventDepthApplication application(argc, argv);
-#else
-    EventDepthApplication application(argc, argv);
 #endif
+    //  A QApplication that also counts nested event handling, so GUI-thread
+    //  code can tell whether it runs from the main event loop or from inside
+    //  a nested one (a dialog box, a native file dialog, processEvents()).
+    EventDepthApplication application(argc, argv);
 
 #ifdef PA_DPP
     // Configure OpenSSL before DPP or background tasks create a TLS context.
