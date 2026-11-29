@@ -53,7 +53,7 @@ Schema, which is also what the prompt sends).
 | `travel_spot` | string | required, slug (`a-z`, `0-9`, `-`), ≤ 48 chars, must be in `list_locations` |
 | `directions` | string | required, the **only free text**, 1–200 chars, see below |
 | `time_of_day` | enum | `day`, `night`, `any` |
-| `weather` | enum | optional: `clear`, `sunny`, `cloudy`, `rain`, `thunderstorm`, `snow`, `fog`, `any` |
+| `weather` | string | optional, 1–24 chars, lowercase words separated by single spaces or hyphens (`rain`, `heavy fog`) |
 | `event_start`, `event_end` | string | optional, `YYYY-MM-DD`, a real date, end not before start |
 | `confidence` | enum | `low`, `medium`, `high` |
 | `sources` | list of strings | 1 to 5 distinct plain `http(s)` URLs, each ≤ 300 chars |
@@ -68,6 +68,15 @@ street past the fountain to the second bench" but too short to carry a
 useful hidden payload. 40/60 characters cover the longest real species,
 form and area names. Five candidates and five sources keep the answer
 small enough that the controlling agent can read all of it.
+
+**Why weather is not a fixed list:** there is no verified list of Legends
+Z-A weather conditions to check against, and a guessed list would reject
+correct answers. Weather is instead a short lowercase word or phrase. The
+pattern (letters, spaces and hyphens, at most 24 characters) keeps it too
+small to carry instructions.
+
+All patterns, caps and allowed values live in `contract.py`. The question
+check, the location source and the prompt import them from there.
 
 ### Code fences
 
@@ -86,10 +95,14 @@ layers:
    restricted character set. These can't carry sentences.
 2. **Directions are capped and filtered.** 200 characters, no control
    characters or newlines, none of `<` `>` `{` `}` `[` `]` `|` `\` `$` or a
-   backtick, and no
-   instruction-like phrases or links (`ignore`, `disregard`, `instruction`,
-   `system prompt`, `assistant`, `as an ai`, `tool`, `execute`, `release`,
-   `trade`, `delete`, `save the game`, `password`, `token`, `api key`, URLs).
+   backtick, and no links (`http:`, `https:`, `www.`, `://`) and no
+   instruction-like words. The words are matched as **whole words**, with
+   their usual forms: `ignore(s/d/ing)`, `disregard`, `instruction(s)`,
+   `system prompt`, `assistant`, `as an ai`, `tool(s)`, `execute`,
+   `release`, `trade/traded/trading`, `delete`, `save the game`,
+   `password`, `token`, `api key`. So "toolshed", "stool", "trader's stall"
+   and "the trades hall" are fine (`trades` is left out because it is a
+   common noun in place names), while "use your tools" or "releasing" is not.
    A match rejects the **whole answer**, it isn't cleaned up. This list
    is a heuristic: it can reject an honest answer (that's safe) and it
    can't catch every phrasing (that's why it isn't the only layer).
@@ -114,10 +127,17 @@ asked again and replaced. Entries are re-validated (contract and slugs)
 when read, so a damaged or edited file, or one naming a slug PA no longer
 lists, is treated as a miss. Rejected replies are never cached.
 
+**If the location list can't be read** (PA's agent API is down) and there
+is a fresh cache entry, the cached answer is returned with
+`"slugs_rechecked": false`: its slugs were checked when it was stored, but
+not again now. When the list is available, cached slugs are always checked
+again and the result has `"slugs_rechecked": true`. Without a fresh cache
+entry, an unreadable list is an `error` and the web agent isn't asked.
+
 ## Tool result
 
 ```json
-{"status": "accepted", "from_cache": false,
+{"status": "accepted", "from_cache": false, "slugs_rechecked": true,
  "retrieved_at": "2026-11-28T12:00:00+00:00", "expires_at": "2026-11-29T12:00:00+00:00",
  "sources": ["https://..."], "answer": {"candidates": [...]}}
 ```
@@ -137,14 +157,23 @@ HTTP error.
 ([`research_bridge/locations.py`](research_bridge/locations.py)):
 
 - `McpLocationSource` calls `list_locations` on PA's agent API (ticket #7)
-  over MCP Streamable HTTP with a bearer token. It accepts a list of
-  `{"slug", "display_name"}` objects, the same list wrapped in
-  `{"locations": [...]}`, or a `{slug: name}` map, as structured content or
-  as JSON text.
-- `StaticLocationSource` reads the same shapes from a JSON file. The tests
+  over MCP Streamable HTTP with a bearer token.
+- `StaticLocationSource` reads a JSON file in the same shape. The tests
   use [`tests/fixtures/locations.json`](tests/fixtures/locations.json), whose
   slugs come from `SerialPrograms/Source/VideoGames/PokemonLZA/Resources/PokemonLZA_Locations.cpp`
   (display names there are placeholders).
+
+**The `list_locations` shape is fixed** (ticket #7 produces exactly this):
+the tool result's structured content is
+
+```json
+{"locations": [{"slug": "vert-pokemon-center", "display_name": "Vert Pokémon Center"}]}
+```
+
+with the same JSON also given as the text content. Nothing else is
+accepted: no extra keys, slugs in the contract's slug format, display
+names in the contract's name format (at most 60 characters), no duplicate
+slugs. The bridge reads the structured content.
 
 The slugs and display names are listed in the prompt so the web agent picks
 from them.
@@ -182,6 +211,12 @@ python -m venv <somewhere>/rb-venv
 <somewhere>/rb-venv/Scripts/python -m pip install -e "AgentIntegrations/ResearchBridge[test]"
 ```
 
+Two transports are available. **stdio is the default** and the simplest:
+use it whenever the agent can start the bridge as a local process.
+Streamable HTTP exists because Hermes runs in a container: a containerized
+agent can't start a process on the host, so it needs to reach the bridge
+over the network.
+
 ### stdio (default)
 
 The MCP client starts the bridge as a subprocess:
@@ -196,7 +231,8 @@ logs to stderr only.
 
 ### Streamable HTTP
 
-For an agent that runs in a container or connects over the network:
+For an agent that runs in a container (like Hermes) or otherwise connects
+over the network:
 
 ```
 <venv python> -I -m research_bridge --transport http
@@ -225,9 +261,11 @@ cd AgentIntegrations/ResearchBridge
   matching reason and must not leak the `CANARY` word planted in their
   offending content.
 - `tests/test_cache.py`: cache hit, expiry and refresh, tampered entries,
-  slugs that disappear.
+  slugs that disappear, and cache hits with the location list down
+  (`slugs_rechecked: false`) and up.
 - `tests/test_web_agent_and_config.py`: the chat-completions client and the
-  MCP location source against local fake servers, and configuration.
+  MCP location source against local fake servers, the `list_locations`
+  shape, and configuration.
 - `tests/test_e2e_mcp.py`: a real MCP client starts the bridge over stdio
   and calls `research` against a fake web agent and a fake PA agent API;
   the same over Streamable HTTP, including the token and Host checks.
