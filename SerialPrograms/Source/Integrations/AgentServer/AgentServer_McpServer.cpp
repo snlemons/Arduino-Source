@@ -5,16 +5,17 @@
  */
 
 #include <cctype>
-#include <chrono>
-#include <random>
 #include "Common/Cpp/Color.h"
 #include "Common/Cpp/Logging/AbstractLogger.h"
+#include "AgentServer_RandomHex.h"
 #include "AgentServer_McpServer.h"
 
 namespace PokemonAutomation{
 namespace AgentServer{
 
 using nlohmann::json;
+using Request = AbstractHttpServer::Request;
+using Response = AbstractHttpServer::Response;
 
 
 
@@ -41,6 +42,11 @@ McpToolResult McpToolResult::error(std::string message){
     ret.is_error = true;
     return ret;
 }
+McpToolResult McpToolResult::json_object(json object){
+    McpToolResult ret = text(object.dump());
+    ret.structured = std::move(object);
+    return ret;
+}
 
 
 
@@ -51,6 +57,15 @@ const int PARSE_ERROR       = -32700;
 const int INVALID_REQUEST   = -32600;
 const int METHOD_NOT_FOUND  = -32601;
 const int INVALID_PARAMS    = -32602;
+const int INTERNAL_ERROR    = -32603;
+
+//  Longest argument text written to the log for one tool call.
+const size_t MAX_LOGGED_ARGUMENT_CHARS = 2000;
+
+//  Clients that vanish never send DELETE; beyond this many sessions the
+//  oldest ones end.
+const size_t MAX_SESSIONS = 64;
+
 
 json rpc_error(const json& id, int code, const std::string& message){
     return {
@@ -67,8 +82,15 @@ json rpc_result(const json& id, json result){
     };
 }
 
-HttpResponse json_response(int status, const json& body){
-    return HttpResponse::json(status, body.dump());
+void set_text(Response& response, int status, std::string body){
+    response.status = status;
+    response.headers.emplace_back("Content-Type", "text/plain; charset=utf-8");
+    response.body = std::move(body);
+}
+void set_json(Response& response, int status, const json& body){
+    response.status = status;
+    response.headers.emplace_back("Content-Type", "application/json");
+    response.body = body.dump();
 }
 
 std::string to_lower(std::string text){
@@ -104,18 +126,12 @@ bool constant_time_equals(const std::string& a, const std::string& b){
     return diff == 0;
 }
 
-std::string random_hex(size_t bytes){
-    static std::mutex lock;
-    static std::mt19937_64 rng(std::random_device{}());
-    std::lock_guard<std::mutex> lg(lock);
-    const char* digits = "0123456789abcdef";
-    std::string ret;
-    for (size_t c = 0; c < bytes; c++){
-        uint8_t byte = (uint8_t)(rng() & 0xff);
-        ret += digits[byte >> 4];
-        ret += digits[byte & 15];
+std::string arguments_for_log(const json& arguments){
+    std::string text = arguments.dump();
+    if (text.size() > MAX_LOGGED_ARGUMENT_CHARS){
+        text = text.substr(0, MAX_LOGGED_ARGUMENT_CHARS) + "... (" + std::to_string(text.size()) + " chars)";
     }
-    return ret;
+    return text;
 }
 
 json to_json(const McpToolResult& result){
@@ -134,13 +150,15 @@ json to_json(const McpToolResult& result){
             });
         }
     }
-    return {
+    json ret = {
         {"content", std::move(content)},
         {"isError", result.is_error},
     };
+    if (result.structured.is_object()){
+        ret["structuredContent"] = result.structured;
+    }
+    return ret;
 }
-
-const size_t MAX_SESSIONS = 64;
 
 }
 
@@ -161,97 +179,169 @@ McpServer::McpServer(
     Logger& logger,
     const AgentToolDefinitions& definitions,
     McpToolHandler& handler,
-    McpServerConfig config
+    McpServerConfig config,
+    McpServerObserver* observer
 )
     : m_logger(logger)
     , m_definitions(definitions)
     , m_handler(handler)
     , m_config(std::move(config))
+    , m_observer(observer)
 {}
 
 size_t McpServer::active_sessions() const{
-    std::lock_guard<std::mutex> lg(m_lock);
+    std::lock_guard<Mutex> lg(m_lock);
     return m_sessions.size();
 }
 
+void McpServer::report_sessions_ended(size_t count){
+    if (m_observer == nullptr){
+        return;
+    }
+    for (size_t c = 0; c < count; c++){
+        m_observer->on_session_ended();
+    }
+}
 
-std::optional<HttpResponse> McpServer::check_access(const HttpRequest& request) const{
+void McpServer::expire_idle_sessions(){
+    size_t expired = 0;
+    {
+        std::lock_guard<Mutex> lg(m_lock);
+        Clock::time_point now = Clock::now();
+        for (auto iter = m_sessions.begin(); iter != m_sessions.end();){
+            if (now - iter->second.last_seen > m_config.session_idle_timeout){
+                iter = m_sessions.erase(iter);
+                expired++;
+            }else{
+                ++iter;
+            }
+        }
+    }
+    if (expired > 0){
+        m_logger.log("[AgentServer] Agent session(s) ended after being idle: " + std::to_string(expired), COLOR_BLUE);
+        report_sessions_ended(expired);
+    }
+}
+
+
+bool McpServer::is_allowed_host(const std::string& host) const{
+    if (is_local_host_name(host)){
+        return true;
+    }
+    std::string name = to_lower(host_without_port(host));
+    for (const std::string& allowed : m_config.allowed_hosts){
+        if (!allowed.empty() && name == to_lower(host_without_port(allowed))){
+            return true;
+        }
+    }
+    return false;
+}
+
+bool McpServer::check_access(const Request& request, Response& response) const{
     //  A web page can make the browser send requests here. Browsers always send
     //  Origin with those; MCP clients generally don't send one at all.
-    const std::string& origin = request.header("origin");
+    const std::string origin = request.header("origin");
     if (!origin.empty()){
         size_t scheme_end = origin.find("://");
         std::string host = scheme_end == std::string::npos ? "" : origin.substr(scheme_end + 3);
         if (!is_local_host_name(host)){
             m_logger.log("[AgentServer] Rejected request from web origin: " + origin, COLOR_RED);
-            return HttpResponse::text(403, "Requests from web pages are not allowed.\n");
+            set_text(response, 403, "Requests from web pages are not allowed.\n");
+            return false;
         }
     }
 
-    //  DNS rebinding: a remote site's domain resolving to 127.0.0.1 still carries
-    //  that domain in the Host header.
-    const std::string& host = request.header("host");
-    if (m_config.localhost_only && !host.empty() && !is_local_host_name(host)){
+    //  DNS rebinding: a remote site's domain resolving to this machine still
+    //  carries that domain in the Host header. HTTP/1.1 requires the header.
+    const std::string host = request.header("host");
+    if (host.empty()){
+        m_logger.log("[AgentServer] Rejected request without a Host header.", COLOR_RED);
+        set_text(response, 400, "Missing Host header.\n");
+        return false;
+    }
+    if (!is_allowed_host(host)){
         m_logger.log("[AgentServer] Rejected request for host: " + host, COLOR_RED);
-        return HttpResponse::text(403, "Invalid Host header.\n");
+        set_text(
+            response, 403,
+            "Invalid Host header. Add this host name to \"Allowed Host Names\" in the "
+            "Agent API settings if it is how your agent reaches this computer.\n"
+        );
+        return false;
     }
 
-    if (!m_config.access_token.empty()){
-        const std::string& authorization = request.header("authorization");
-        if (!constant_time_equals(authorization, "Bearer " + m_config.access_token)){
-            m_logger.log("[AgentServer] Rejected request without a valid access token from " + request.peer_address, COLOR_RED);
-            return json_response(401, rpc_error(nullptr, INVALID_REQUEST,
-                "Missing or wrong access token. Send \"Authorization: Bearer <token>\" "
-                "with the token shown in SerialPrograms' AI Agent Server program."
-            ));
-        }
+    const std::string authorization = request.header("authorization");
+    if (m_config.access_token.empty() ||
+        !constant_time_equals(authorization, "Bearer " + m_config.access_token)
+    ){
+        m_logger.log("[AgentServer] Rejected request without a valid access token.", COLOR_RED);
+        set_json(response, 401, rpc_error(nullptr, INVALID_REQUEST,
+            "Missing or wrong access token. Send \"Authorization: Bearer <token>\" "
+            "with the token from SerialPrograms' Agent API settings."
+        ));
+        return false;
     }
-    return std::nullopt;
+    return true;
 }
 
 
-HttpResponse McpServer::handle(const HttpRequest& request){
+void McpServer::handle(const Request& request, Response& response){
     if (request.path != "/mcp" && request.path != "/mcp/"){
-        return HttpResponse::text(404, "Not found. The MCP endpoint is /mcp.\n");
+        set_text(response, 404, "Not found. The MCP endpoint is /mcp.\n");
+        return;
     }
-    if (std::optional<HttpResponse> denied = check_access(request)){
-        return *denied;
+    if (!check_access(request, response)){
+        return;
+    }
+    expire_idle_sessions();
+    if (m_observer != nullptr){
+        m_observer->on_request();
     }
 
-    const std::string& session_id = request.header("mcp-session-id");
+    const std::string session_id = request.header("mcp-session-id");
 
     if (request.method == "DELETE"){
-        std::lock_guard<std::mutex> lg(m_lock);
-        if (session_id.empty() || m_sessions.erase(session_id) == 0){
-            return HttpResponse::text(404, "Session not found.\n");
+        {
+            std::lock_guard<Mutex> lg(m_lock);
+            if (session_id.empty() || m_sessions.erase(session_id) == 0){
+                set_text(response, 404, "Session not found.\n");
+                return;
+            }
         }
-        return HttpResponse::text(200, "Session ended.\n");
+        m_logger.log("[AgentServer] Agent disconnected.", COLOR_BLUE);
+        report_sessions_ended(1);
+        set_text(response, 200, "Session ended.\n");
+        return;
     }
     if (request.method != "POST"){
         //  GET would open a server-to-client event stream, which this server doesn't offer.
-        HttpResponse response = HttpResponse::text(405, "Use POST.\n");
+        set_text(response, 405, "Use POST.\n");
         response.headers.emplace_back("Allow", "POST, DELETE");
-        return response;
+        return;
     }
 
     std::string content_type = to_lower(request.header("content-type"));
     if (!content_type.empty() && !content_type.starts_with("application/json")){
-        return HttpResponse::text(415, "Content-Type must be application/json.\n");
+        set_text(response, 415, "Content-Type must be application/json.\n");
+        return;
     }
 
     if (!session_id.empty()){
-        std::lock_guard<std::mutex> lg(m_lock);
-        if (m_sessions.find(session_id) == m_sessions.end()){
+        std::lock_guard<Mutex> lg(m_lock);
+        auto iter = m_sessions.find(session_id);
+        if (iter == m_sessions.end()){
             //  The spec's signal for "session expired; initialize again".
-            return json_response(404, rpc_error(nullptr, INVALID_REQUEST, "Session not found."));
+            set_json(response, 404, rpc_error(nullptr, INVALID_REQUEST, "Session not found."));
+            return;
         }
+        iter->second.last_seen = Clock::now();
     }
 
     json body;
     try{
         body = json::parse(request.body);
     }catch (const json::parse_error&){
-        return json_response(400, rpc_error(nullptr, PARSE_ERROR, "Parse error: the body is not valid JSON."));
+        set_json(response, 400, rpc_error(nullptr, PARSE_ERROR, "Parse error: the body is not valid JSON."));
+        return;
     }
 
     std::string new_session_id;
@@ -259,13 +349,14 @@ HttpResponse McpServer::handle(const HttpRequest& request){
     if (body.is_array()){
         //  JSON-RPC batch (protocol 2025-03-26).
         if (body.empty()){
-            return json_response(400, rpc_error(nullptr, INVALID_REQUEST, "Empty batch."));
+            set_json(response, 400, rpc_error(nullptr, INVALID_REQUEST, "Empty batch."));
+            return;
         }
         reply = json::array();
         for (const json& message : body){
-            json response = handle_message(message, new_session_id);
-            if (!response.is_null()){
-                reply.push_back(std::move(response));
+            json message_reply = handle_message(message, new_session_id);
+            if (!message_reply.is_null()){
+                reply.push_back(std::move(message_reply));
             }
         }
         if (reply.empty()){
@@ -275,16 +366,14 @@ HttpResponse McpServer::handle(const HttpRequest& request){
         reply = handle_message(body, new_session_id);
     }
 
-    HttpResponse response;
     if (reply.is_null()){
         response.status = 202;      //  only notifications/responses: nothing to return
     }else{
-        response = json_response(200, reply);
+        set_json(response, 200, reply);
     }
     if (!new_session_id.empty()){
         response.headers.emplace_back("Mcp-Session-Id", new_session_id);
     }
-    return response;
 }
 
 
@@ -324,13 +413,14 @@ json McpServer::handle_message(const json& message, std::string& new_session_id)
             }
             std::string name = params["name"].get<std::string>();
             if (m_definitions.find(name) == nullptr){
+                m_logger.log("[AgentServer] Unknown tool: " + name, COLOR_RED);
                 return rpc_error(id, INVALID_PARAMS, "Unknown tool: " + name);
             }
             return rpc_result(id, handle_tools_call(params));
         }
     }catch (const std::exception& e){
         m_logger.log(std::string("[AgentServer] Error handling ") + method + ": " + e.what(), COLOR_RED);
-        return rpc_error(id, -32603, std::string("Internal error: ") + e.what());
+        return rpc_error(id, INTERNAL_ERROR, std::string("Internal error: ") + e.what());
     }
 
     //  Includes "server/discover" (protocol 2026-07-28): "method not found" tells
@@ -356,21 +446,26 @@ json McpServer::handle_initialize(const json& params, std::string& new_session_i
     }
 
     new_session_id = random_hex(16);
+    size_t evicted = 0;
     {
-        std::lock_guard<std::mutex> lg(m_lock);
-        m_sessions[new_session_id] = ++m_session_counter;
-        //  Clients that vanish never send DELETE; drop the oldest sessions.
+        std::lock_guard<Mutex> lg(m_lock);
+        m_sessions[new_session_id] = Session{++m_session_counter, Clock::now()};
         while (m_sessions.size() > MAX_SESSIONS){
             auto oldest = m_sessions.begin();
             for (auto iter = m_sessions.begin(); iter != m_sessions.end(); ++iter){
-                if (iter->second < oldest->second){
+                if (iter->second.serial < oldest->second.serial){
                     oldest = iter;
                 }
             }
             m_sessions.erase(oldest);
+            evicted++;
         }
     }
     m_logger.log("[AgentServer] Agent connected: " + client + " (protocol " + version + ")", COLOR_BLUE);
+    report_sessions_ended(evicted);
+    if (m_observer != nullptr){
+        m_observer->on_session_started(client);
+    }
 
     return {
         {"protocolVersion", version},
@@ -391,25 +486,36 @@ json McpServer::handle_tools_call(const json& params){
         arguments = json::object();
     }
 
+    //  Log every call as the agent sent it, before validation, so rejected
+    //  calls show up too.
+    m_logger.log("[AgentServer] Tool call: " + tool.name + " " + arguments_for_log(arguments), COLOR_BLUE);
+    if (m_observer != nullptr){
+        m_observer->on_tool_call(tool.name, arguments);
+    }
+
     std::string error = m_definitions.validate_arguments(tool, arguments);
+    McpToolResult result;
+    auto start = Clock::now();
     if (!error.empty()){
         //  A tool error (not a protocol error), so the agent can read it and retry.
-        return to_json(McpToolResult::error("Invalid arguments for " + tool.name + ": " + error));
+        result = McpToolResult::error("Invalid arguments for " + tool.name + ": " + error);
+    }else{
+        arguments = AgentToolDefinitions::with_defaults(tool, arguments);
+        try{
+            result = m_handler.call_tool(tool.name, arguments);
+        }catch (const std::exception& e){
+            result = McpToolResult::error(e.what());
+        }
     }
-    arguments = AgentToolDefinitions::with_defaults(tool, arguments);
-
-    auto start = std::chrono::steady_clock::now();
-    McpToolResult result;
-    try{
-        result = m_handler.call_tool(tool.name, arguments);
-    }catch (const std::exception& e){
-        result = McpToolResult::error(e.what());
+    auto millis = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
+    std::string summary = "[AgentServer] " + tool.name + (result.is_error ? " failed" : " done") + " (" + std::to_string(millis) + " ms)";
+    if (result.is_error && !result.content.empty()){
+        summary += ": " + result.content.front().text;
     }
-    auto millis = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
-    m_logger.log(
-        "[AgentServer] " + tool.name + (result.is_error ? " failed" : " done") + " (" + std::to_string(millis) + " ms)",
-        result.is_error ? COLOR_RED : COLOR_DARKGREEN
-    );
+    m_logger.log(summary, result.is_error ? COLOR_RED : COLOR_DARKGREEN);
+    if (m_observer != nullptr){
+        m_observer->on_tool_finished(tool.name, result.is_error);
+    }
     return to_json(result);
 }
 

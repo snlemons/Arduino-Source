@@ -59,22 +59,37 @@ json resolve_schema_refs(const json& schema, const json& definitions){
 namespace{
 
 std::string json_type_name(const json& value){
-    if (value.is_null()) return "null";
-    if (value.is_boolean()) return "boolean";
-    if (value.is_number_integer()) return "integer";
-    if (value.is_number()) return "number";
-    if (value.is_string()) return "string";
-    if (value.is_array()) return "array";
-    return "object";
+    switch (value.type()){
+    case json::value_t::null:               return "null";
+    case json::value_t::boolean:            return "boolean";
+    case json::value_t::number_integer:     return "integer";
+    case json::value_t::number_unsigned:    return "integer";
+    case json::value_t::number_float:       return "number";
+    case json::value_t::string:             return "string";
+    case json::value_t::array:              return "array";
+    default:                                return "object";
+    }
 }
 
 bool matches_type(const std::string& type, const json& value){
-    if (type == "object") return value.is_object();
-    if (type == "array") return value.is_array();
-    if (type == "string") return value.is_string();
-    if (type == "boolean") return value.is_boolean();
-    if (type == "null") return value.is_null();
-    if (type == "number") return value.is_number();
+    if (type == "object"){
+        return value.is_object();
+    }
+    if (type == "array"){
+        return value.is_array();
+    }
+    if (type == "string"){
+        return value.is_string();
+    }
+    if (type == "boolean"){
+        return value.is_boolean();
+    }
+    if (type == "null"){
+        return value.is_null();
+    }
+    if (type == "number"){
+        return value.is_number();
+    }
     if (type == "integer"){
         if (value.is_number_integer()){
             return true;

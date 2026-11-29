@@ -2,10 +2,10 @@
  *
  *  From: https://github.com/PokemonAutomation/
  *
- *  Loads the shared MCP interface, AgentTools.json, which both this app and the
- *  Python package (pokemon_automation.mcp_server) serve, so AI agents see the same
- *  tools whichever server they connect to. The file is compiled into the app (see
- *  `agent_tools_json_text()`).
+ *  Loads the MCP interface, AgentTools.json: the tools, their argument schemas and
+ *  the instructions sent to agents, kept in one file. Each tool lists the hosts
+ *  that implement it; the app is host "app". The file is compiled into the app
+ *  (see `agent_tools_json_text()` and cmake/EmbedTextFile.cmake).
  *
  *  Also validates tool arguments against the tools' JSON Schemas. Only the schema
  *  keywords AgentTools.json uses are supported: type, properties, required,
@@ -38,7 +38,7 @@ struct AgentToolDefinition{
 class AgentToolDefinitions{
 public:
     //  Parse the definition file and keep the tools implemented by `host`
-    //  ("app" or "python"). Throws std::runtime_error if the JSON is malformed or a
+    //  (e.g. "app"). Throws std::runtime_error if the JSON is malformed or a
     //  "$ref" names an unknown definition.
     AgentToolDefinitions(const std::string& json_text, const std::string& host);
 
@@ -71,8 +71,7 @@ private:
 
 
 //  Replace every {"$ref": "#/definitions/<name>", ...siblings} in `schema` with a copy
-//  of that definition merged with the siblings (siblings win). Same behavior as
-//  `resolve_refs()` in pokemon_automation/agent_tools.py.
+//  of that definition merged with the siblings (siblings win).
 //  Throws std::runtime_error for an unknown or unsupported reference.
 nlohmann::json resolve_schema_refs(const nlohmann::json& schema, const nlohmann::json& definitions);
 
