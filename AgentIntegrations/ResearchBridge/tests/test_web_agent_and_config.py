@@ -4,7 +4,7 @@ import pytest
 
 from conftest import CANARY, LOCATIONS_FILE, ServerThread, fake_chat_completions_app, fake_pa_agent_app, read_reply
 from research_bridge.config import ConfigError, load_config
-from research_bridge.locations import LocationSourceError, McpLocationSource, StaticLocationSource
+from research_bridge.locations import LocationSourceError, McpLocationSource, StaticLocationSource, parse_location_list
 from research_bridge.web_agent import ChatCompletionsWebAgent, WebAgentError
 
 TEST_KEY = "test-key-not-a-secret"
@@ -62,6 +62,31 @@ async def test_mcp_location_source_calls_list_locations_with_token():
         bad = McpLocationSource(pa.base_url + "/mcp", "wrong-token", timeout_s=10)
         with pytest.raises(LocationSourceError):
             await bad.list_locations()
+
+
+def test_location_list_keeps_names_the_contract_allows():
+    # Same name format as the contract: a ♀ in a display name is kept, not blanked.
+    data = {"locations": [{"slug": "nidoran-garden", "display_name": "Nidoran♀ Garden"}]}
+    assert parse_location_list(data) == {"nidoran-garden": "Nidoran♀ Garden"}
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        [{"slug": "a", "display_name": "A"}],
+        {"a": "A"},
+        {"locations": []},
+        {"locations": [{"slug": "a", "display_name": "A"}], "extra": 1},
+        {"locations": [{"slug": "a", "name": "A"}]},
+        {"locations": [{"slug": "a", "display_name": "A", "x": 1}]},
+        {"locations": [{"slug": "Not A Slug", "display_name": "A"}]},
+        {"locations": [{"slug": "a", "display_name": "<b>A</b>"}]},
+        {"locations": [{"slug": "a", "display_name": "A"}, {"slug": "a", "display_name": "B"}]},
+    ],
+)
+def test_location_list_accepts_only_the_agreed_shape(data):
+    with pytest.raises(LocationSourceError):
+        parse_location_list(data)
 
 
 def test_static_location_source_rejects_bad_file(tmp_path):

@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from conftest import FakeWebAgent, read_reply
+from conftest import FailingLocationSource, FakeWebAgent, read_reply
 from research_bridge.locations import StaticLocationSource
 
 
@@ -101,3 +101,40 @@ async def test_cached_answer_with_a_slug_that_disappeared_is_asked_again(make_br
     assert len(agent.calls) == 2
     assert result["status"] == "rejected"
     assert result["reasons"] == ["candidates[1].travel_spot: not a known fast-travel location"]
+
+
+@pytest.mark.anyio
+async def test_cache_hit_when_locations_are_down_is_flagged(make_bridge):
+    agent = FakeWebAgent(read_reply("valid_two_candidates.json"))
+    bridge = make_bridge(agent)
+    first = await bridge.research("Pikachu")
+    assert first["slugs_rechecked"] is True
+
+    bridge.locations = FailingLocationSource()
+    result = await bridge.research("Pikachu")
+
+    assert len(agent.calls) == 1
+    assert result["status"] == "accepted"
+    assert result["from_cache"] is True
+    assert result["slugs_rechecked"] is False
+    assert result["answer"] == first["answer"]
+
+
+@pytest.mark.anyio
+async def test_cache_hit_when_locations_are_up_is_rechecked(make_bridge):
+    agent = FakeWebAgent(read_reply("valid_two_candidates.json"))
+    bridge = make_bridge(agent)
+    await bridge.research("Pikachu")
+    result = await bridge.research("Pikachu")
+    assert result["from_cache"] is True
+    assert result["slugs_rechecked"] is True
+
+
+@pytest.mark.anyio
+async def test_no_cache_and_locations_down_is_an_error(make_bridge):
+    agent = FakeWebAgent(read_reply("valid_two_candidates.json"))
+    bridge = make_bridge(agent)
+    bridge.locations = FailingLocationSource()
+    result = await bridge.research("Pikachu")
+    assert result == {"status": "error", "reasons": ["could not reach PA's agent API for the location list"]}
+    assert agent.calls == []

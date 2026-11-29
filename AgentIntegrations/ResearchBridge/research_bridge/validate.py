@@ -16,6 +16,7 @@ from typing import Iterable, Optional, Union
 from pydantic import ValidationError
 
 from .contract import KNOWN_FIELD_NAMES, MAX_REPLY_CHARS, Answer, ContractError
+from .question import Question
 
 #: At most this many reasons are returned for one reply.
 MAX_REASONS = 10
@@ -56,7 +57,7 @@ def _reject_constant(_name):
     raise ValueError("non-finite number")
 
 
-def _path(loc: Iterable[Union[str, int]]) -> str:
+def _error_location(loc: Iterable[Union[str, int]]) -> str:
     out = ""
     for part in loc:
         if isinstance(part, int):
@@ -93,10 +94,10 @@ _TYPE_MESSAGES = {
 def _reason(error: dict) -> str:
     loc = list(error.get("loc", ()))
     kind = error.get("type", "")
-    where = _path(loc)
+    where = _error_location(loc)
     if kind == "extra_forbidden":
         # The last loc part is the unexpected key itself; report its parent.
-        where = _path(loc[:-1]) if loc else "answer"
+        where = _error_location(loc[:-1]) if loc else "answer"
     if kind == "value_error":
         ctx = error.get("ctx") or {}
         exc = ctx.get("error")
@@ -118,12 +119,9 @@ def _extract_json_text(reply: str) -> Optional[str]:
     return text
 
 
-def validate_reply(reply: object, known_slugs: Optional[Iterable[str]] = None, species: Optional[str] = None) -> Result:
-    """Validate one raw reply.
-
-    `known_slugs`: if given, every candidate's travel_spot must be in it.
-    `species`: if given, every candidate must be this species (case-insensitive).
-    """
+def validate_reply(reply: object, question: Question, known_slugs: Iterable[str]) -> Result:
+    """Validate one raw reply to `question` against the contract, then with
+    `check_answer`."""
     if not isinstance(reply, str) or not reply.strip():
         return Rejected(["reply is empty"])
     if len(reply) > MAX_REPLY_CHARS:
@@ -152,13 +150,19 @@ def validate_reply(reply: object, known_slugs: Optional[Iterable[str]] = None, s
                 break
         return Rejected(reasons)
 
+    return check_answer(answer, question, known_slugs)
+
+
+def check_answer(answer: Answer, question: Question, known_slugs: Iterable[str]) -> Result:
+    """Checks that need more than the contract: every candidate is the
+    species that was asked about, and every travel_spot is a known slug."""
     reasons = []
-    slugs = None if known_slugs is None else set(known_slugs)
-    wanted = None if species is None else species.casefold().strip()
+    slugs = set(known_slugs)
+    wanted = question.species.casefold()
     for i, candidate in enumerate(answer.candidates):
-        if wanted is not None and candidate.species.casefold() != wanted:
+        if candidate.species.casefold() != wanted:
             reasons.append(f"candidates[{i}].species: does not match the species that was asked about")
-        if slugs is not None and candidate.travel_spot not in slugs:
+        if candidate.travel_spot not in slugs:
             reasons.append(f"candidates[{i}].travel_spot: not a known fast-travel location")
     if reasons:
         return Rejected(reasons[:MAX_REASONS])

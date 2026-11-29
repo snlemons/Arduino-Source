@@ -8,7 +8,7 @@ straight to the validator.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional, Protocol
 
 import httpx2
@@ -34,15 +34,10 @@ class WebAgent(Protocol):
 class ChatCompletionsWebAgent:
     base_url: str
     model: str
-    api_key: Optional[str] = None
+    # Secrets are kept out of reprs (and so out of logs) with repr=False.
+    api_key: Optional[str] = field(default=None, repr=False)
     timeout_s: float = 300.0
     json_response_format: bool = False
-
-    def __repr__(self) -> str:  # never show the key
-        return (
-            f"ChatCompletionsWebAgent(base_url={self.base_url!r}, model={self.model!r}, "
-            f"api_key={'***' if self.api_key else None})"
-        )
 
     async def ask(self, system_prompt: str, user_prompt: str) -> str:
         url = self.base_url.rstrip("/") + "/chat/completions"

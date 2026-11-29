@@ -17,26 +17,6 @@ from typing import Mapping, Optional
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_FILE = PROJECT_DIR / "research_bridge.local.toml"
-DEFAULT_CACHE_DIR = PROJECT_DIR / "cache"
-DEFAULT_TTL_HOURS = 24.0
-
-# (env var, section, key)
-_SETTINGS = {
-    "web_agent_base_url": ("RESEARCH_BRIDGE_WEB_AGENT_BASE_URL", "web_agent", "base_url"),
-    "web_agent_api_key": ("RESEARCH_BRIDGE_WEB_AGENT_API_KEY", "web_agent", "api_key"),
-    "web_agent_model": ("RESEARCH_BRIDGE_WEB_AGENT_MODEL", "web_agent", "model"),
-    "web_agent_timeout_s": ("RESEARCH_BRIDGE_WEB_AGENT_TIMEOUT_S", "web_agent", "timeout_s"),
-    "web_agent_json_mode": ("RESEARCH_BRIDGE_WEB_AGENT_JSON_MODE", "web_agent", "json_response_format"),
-    "pa_agent_url": ("RESEARCH_BRIDGE_PA_AGENT_URL", "pa_agent", "url"),
-    "pa_agent_token": ("RESEARCH_BRIDGE_PA_AGENT_TOKEN", "pa_agent", "token"),
-    "locations_file": ("RESEARCH_BRIDGE_LOCATIONS_FILE", "locations", "file"),
-    "cache_dir": ("RESEARCH_BRIDGE_CACHE_DIR", "cache", "dir"),
-    "cache_ttl_hours": ("RESEARCH_BRIDGE_CACHE_TTL_HOURS", "cache", "ttl_hours"),
-    "http_host": ("RESEARCH_BRIDGE_HTTP_HOST", "server", "host"),
-    "http_port": ("RESEARCH_BRIDGE_HTTP_PORT", "server", "port"),
-    "http_token": ("RESEARCH_BRIDGE_HTTP_TOKEN", "server", "token"),
-    "http_allowed_hosts": ("RESEARCH_BRIDGE_HTTP_ALLOWED_HOSTS", "server", "allowed_hosts"),
-}
 
 
 class ConfigError(Exception):
@@ -45,16 +25,19 @@ class ConfigError(Exception):
 
 @dataclass
 class Config:
+    """The field defaults below are the only place defaults are defined."""
+
     web_agent_base_url: str
     web_agent_model: str
+    # Secrets are kept out of reprs (and so out of logs) with repr=False.
     web_agent_api_key: Optional[str] = field(default=None, repr=False)
     web_agent_timeout_s: float = 300.0
     web_agent_json_mode: bool = False
     pa_agent_url: Optional[str] = None
     pa_agent_token: Optional[str] = field(default=None, repr=False)
     locations_file: Optional[Path] = None
-    cache_dir: Path = DEFAULT_CACHE_DIR
-    cache_ttl: datetime.timedelta = datetime.timedelta(hours=DEFAULT_TTL_HOURS)
+    cache_dir: Path = PROJECT_DIR / "cache"
+    cache_ttl_hours: float = 24.0
     http_host: str = "127.0.0.1"
     http_port: int = 8766
     http_token: Optional[str] = field(default=None, repr=False)
@@ -62,11 +45,45 @@ class Config:
     #: "name:*" (loopback is always accepted).
     http_allowed_hosts: list[str] = field(default_factory=list)
 
+    @property
+    def cache_ttl(self) -> datetime.timedelta:
+        return datetime.timedelta(hours=self.cache_ttl_hours)
 
-def _bool(value: object) -> bool:
+
+def _parse_bool(value: object) -> bool:
     if isinstance(value, bool):
         return value
     return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _parse_str_list(value: object) -> list[str]:
+    if isinstance(value, list):
+        return [str(v).strip() for v in value if str(v).strip()]
+    return [v.strip() for v in str(value).split(",") if v.strip()]
+
+
+def _path(value: object) -> Path:
+    return Path(str(value))
+
+
+# Config field -> (env var, file section, file key, parser)
+_SETTINGS = {
+    "web_agent_base_url": ("RESEARCH_BRIDGE_WEB_AGENT_BASE_URL", "web_agent", "base_url", str),
+    "web_agent_api_key": ("RESEARCH_BRIDGE_WEB_AGENT_API_KEY", "web_agent", "api_key", str),
+    "web_agent_model": ("RESEARCH_BRIDGE_WEB_AGENT_MODEL", "web_agent", "model", str),
+    "web_agent_timeout_s": ("RESEARCH_BRIDGE_WEB_AGENT_TIMEOUT_S", "web_agent", "timeout_s", float),
+    "web_agent_json_mode": ("RESEARCH_BRIDGE_WEB_AGENT_JSON_MODE", "web_agent", "json_response_format", _parse_bool),
+    "pa_agent_url": ("RESEARCH_BRIDGE_PA_AGENT_URL", "pa_agent", "url", str),
+    "pa_agent_token": ("RESEARCH_BRIDGE_PA_AGENT_TOKEN", "pa_agent", "token", str),
+    "locations_file": ("RESEARCH_BRIDGE_LOCATIONS_FILE", "locations", "file", _path),
+    "cache_dir": ("RESEARCH_BRIDGE_CACHE_DIR", "cache", "dir", _path),
+    "cache_ttl_hours": ("RESEARCH_BRIDGE_CACHE_TTL_HOURS", "cache", "ttl_hours", float),
+    "http_host": ("RESEARCH_BRIDGE_HTTP_HOST", "server", "host", str),
+    "http_port": ("RESEARCH_BRIDGE_HTTP_PORT", "server", "port", int),
+    "http_token": ("RESEARCH_BRIDGE_HTTP_TOKEN", "server", "token", str),
+    "http_allowed_hosts": ("RESEARCH_BRIDGE_HTTP_ALLOWED_HOSTS", "server", "allowed_hosts", _parse_str_list),
+}
+_FILE_RELATIVE_PATHS = ("cache_dir", "locations_file")
 
 
 def load_config(env: Optional[Mapping[str, str]] = None) -> Config:
@@ -82,7 +99,7 @@ def load_config(env: Optional[Mapping[str, str]] = None) -> Config:
         raise ConfigError("RESEARCH_BRIDGE_CONFIG points to a file that does not exist")
 
     values: dict[str, object] = {}
-    for name, (var, section, key) in _SETTINGS.items():
+    for name, (var, section, key, _) in _SETTINGS.items():
         if env.get(var, "") != "":
             values[name] = env[var]
         else:
@@ -90,7 +107,7 @@ def load_config(env: Optional[Mapping[str, str]] = None) -> Config:
             if isinstance(section_data, dict) and key in section_data and section_data[key] != "":
                 value = section_data[key]
                 # Relative paths in the file are relative to the file.
-                if name in ("cache_dir", "locations_file") and not Path(str(value)).is_absolute():
+                if name in _FILE_RELATIVE_PATHS and not Path(str(value)).is_absolute():
                     value = file_path.parent / str(value)
                 values[name] = value
 
@@ -102,34 +119,11 @@ def load_config(env: Optional[Mapping[str, str]] = None) -> Config:
             "set RESEARCH_BRIDGE_PA_AGENT_URL (PA's agent API) or RESEARCH_BRIDGE_LOCATIONS_FILE (static list)"
         )
 
-    try:
-        return Config(
-            web_agent_base_url=str(values["web_agent_base_url"]),
-            web_agent_model=str(values["web_agent_model"]),
-            web_agent_api_key=_opt_str(values.get("web_agent_api_key")),
-            web_agent_timeout_s=float(values.get("web_agent_timeout_s", 300.0)),
-            web_agent_json_mode=_bool(values.get("web_agent_json_mode", False)),
-            pa_agent_url=_opt_str(values.get("pa_agent_url")),
-            pa_agent_token=_opt_str(values.get("pa_agent_token")),
-            locations_file=Path(str(values["locations_file"])) if "locations_file" in values else None,
-            cache_dir=Path(str(values["cache_dir"])) if "cache_dir" in values else DEFAULT_CACHE_DIR,
-            cache_ttl=datetime.timedelta(hours=float(values.get("cache_ttl_hours", DEFAULT_TTL_HOURS))),
-            http_host=str(values.get("http_host", "127.0.0.1")),
-            http_port=int(values.get("http_port", 8766)),
-            http_token=_opt_str(values.get("http_token")),
-            http_allowed_hosts=_str_list(values.get("http_allowed_hosts")),
-        )
-    except (TypeError, ValueError):
-        raise ConfigError("a numeric setting has an invalid value") from None
-
-
-def _opt_str(value: object) -> Optional[str]:
-    return None if value is None else str(value)
-
-
-def _str_list(value: object) -> list[str]:
-    if value is None:
-        return []
-    if isinstance(value, list):
-        return [str(v).strip() for v in value if str(v).strip()]
-    return [v.strip() for v in str(value).split(",") if v.strip()]
+    kwargs = {}
+    for name, value in values.items():
+        parse = _SETTINGS[name][3]
+        try:
+            kwargs[name] = parse(value)
+        except (TypeError, ValueError):
+            raise ConfigError(f"{_SETTINGS[name][0]} has an invalid value") from None
+    return Config(**kwargs)

@@ -9,11 +9,12 @@ from pathlib import Path
 from typing import Optional
 
 import pytest
+from pydantic import BaseModel
 import uvicorn
 
 from research_bridge.bridge import ResearchBridge
 from research_bridge.cache import AnswerCache
-from research_bridge.locations import StaticLocationSource
+from research_bridge.locations import LocationSourceError, StaticLocationSource
 from research_bridge.web_agent import WebAgentError
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -48,6 +49,13 @@ class FakeWebAgent:
         if self.error:
             raise WebAgentError(self.error)
         return self.reply
+
+
+class FailingLocationSource:
+    """A location source whose backend (PA's agent API) is down."""
+
+    async def list_locations(self) -> dict[str, str]:
+        raise LocationSourceError("could not reach PA's agent API for the location list")
 
 
 class FakeClock:
@@ -147,17 +155,29 @@ def fake_chat_completions_app(reply_text, api_key: str, seen: list):
     return Starlette(routes=[Route("/v1/chat/completions", completions, methods=["POST"])])
 
 
+class FakePaLocation(BaseModel):
+    slug: str
+    display_name: str
+
+
+class FakePaLocationList(BaseModel):
+    locations: list[FakePaLocation]
+
+
 def fake_pa_agent_app(token: str):
-    """A stand-in for PA's agent API with only `list_locations` (ticket #7)."""
+    """A stand-in for PA's agent API with only `list_locations` (ticket #7).
+
+    It returns the agreed shape: structured content
+    {"locations": [{"slug", "display_name"}, ...]} plus the same JSON as text."""
     from mcp.server.mcpserver import MCPServer
 
     from research_bridge.server import build_http_app
 
-    data = json.loads(LOCATIONS_FILE.read_text(encoding="utf-8"))
+    data = FakePaLocationList.model_validate_json(LOCATIONS_FILE.read_text(encoding="utf-8"))
     pa = MCPServer("fake-pa-agent")
 
     @pa.tool(name="list_locations", description="Legends Z-A fast-travel locations")
-    def list_locations() -> dict:
+    def list_locations() -> FakePaLocationList:
         return data
 
     return build_http_app(pa, token)

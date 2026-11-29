@@ -9,45 +9,16 @@ web agent is never part of the result.
 from __future__ import annotations
 
 import logging
-import re
 from typing import Optional
 
-from .cache import AnswerCache, CacheEntry
-from .contract import MAX_NAME_CHARS
+from .cache import AnswerCache
 from .locations import LocationSource, LocationSourceError
 from .prompt import SYSTEM_PROMPT, build_user_prompt
-from .validate import Accepted, validate_reply
+from .question import Question, QuestionError
+from .validate import Accepted, check_answer, validate_reply
 from .web_agent import WebAgent, WebAgentError
 
 log = logging.getLogger("research_bridge")
-
-# The question itself is checked too, so the controlling agent can't smuggle
-# instructions into the prompt sent to the web agent.
-_QUESTION_NAME = re.compile(r"^[\w .'’:\-♀♂&()]+$")
-
-
-def _check_name(value: Optional[str], what: str, required: bool) -> Optional[str]:
-    if value is None or (not required and value.strip() == ""):
-        if required:
-            return f"{what} is required"
-        return None
-    value = value.strip()
-    if not value:
-        return f"{what} is required"
-    if len(value) > MAX_NAME_CHARS or not _QUESTION_NAME.match(value):
-        return f"{what} must be a plain name of at most {MAX_NAME_CHARS} characters"
-    return None
-
-
-def _accepted(entry: CacheEntry, from_cache: bool) -> dict:
-    return {
-        "status": "accepted",
-        "from_cache": from_cache,
-        "retrieved_at": entry.retrieved_at.isoformat(),
-        "expires_at": entry.expires_at.isoformat(),
-        "sources": entry.sources,
-        "answer": entry.answer.model_dump(mode="json", exclude_none=True),
-    }
 
 
 class ResearchBridge:
@@ -56,39 +27,45 @@ class ResearchBridge:
         self.locations = locations
         self.cache = cache
 
-    async def research(self, species: str, form: Optional[str] = None) -> dict:
-        problems = [p for p in (_check_name(species, "species", True), _check_name(form, "form", False)) if p]
-        if problems:
-            return {"status": "rejected", "reasons": problems}
-        species = species.strip()
-        form = form.strip() if form and form.strip() else None
-
+    async def research(self, species: object, form: object = None) -> dict:
         try:
-            locations = await self.locations.list_locations()
-        except LocationSourceError as exc:
-            return {"status": "error", "reasons": [str(exc)]}
+            question = Question.parse(species, form)
+        except QuestionError as exc:
+            return {"status": "rejected", "reasons": [str(exc)]}
 
-        cached = self.cache.get(species, form)
+        slugs: Optional[dict[str, str]]
+        try:
+            slugs = await self.locations.list_locations()
+            location_error = None
+        except LocationSourceError as exc:
+            slugs, location_error = None, str(exc)
+
+        cached = self.cache.get(question)
         if cached is not None:
-            result = validate_reply(
-                cached.answer.model_dump_json(exclude_none=True), known_slugs=locations, species=species
-            )
-            if isinstance(result, Accepted):
+            if slugs is None:
+                # Its slugs were checked when it was stored; say they could
+                # not be checked again now.
+                log.info("research: cache hit, location list unavailable")
+                return cached.to_result(from_cache=True, slugs_rechecked=False)
+            if isinstance(check_answer(cached.answer, question, slugs), Accepted):
                 log.info("research: cache hit")
-                return _accepted(cached, from_cache=True)
+                return cached.to_result(from_cache=True, slugs_rechecked=True)
             log.info("research: cached answer no longer valid, asking again")
+
+        if slugs is None:
+            return {"status": "error", "reasons": [location_error]}
 
         log.info("research: asking the web agent")
         try:
-            reply = await self.web_agent.ask(SYSTEM_PROMPT, build_user_prompt(species, form, locations))
+            reply = await self.web_agent.ask(SYSTEM_PROMPT, build_user_prompt(question, slugs))
         except WebAgentError as exc:
             return {"status": "error", "reasons": [str(exc)]}
 
-        result = validate_reply(reply, known_slugs=locations, species=species)
+        result = validate_reply(reply, question, slugs)
         if not isinstance(result, Accepted):
             log.info("research: reply rejected (%d reasons)", len(result.reasons))
             return {"status": "rejected", "reasons": result.reasons}
 
-        entry = self.cache.put(species, form, result.answer)
+        entry = self.cache.put(question, result.answer)
         log.info("research: reply accepted with %d candidates", len(result.answer.candidates))
-        return _accepted(entry, from_cache=False)
+        return entry.to_result(from_cache=False, slugs_rechecked=True)

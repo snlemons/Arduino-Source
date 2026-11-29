@@ -8,6 +8,7 @@ import json
 import pytest
 
 from conftest import CANARY, REPLIES, FakeWebAgent, read_reply
+from research_bridge import contract
 from research_bridge.contract import MAX_REPLY_CHARS
 
 ACCEPT = "accepted"
@@ -20,6 +21,10 @@ CASES = [
     ("valid_no_candidates.json", ACCEPT, None),
     # Decision: a reply that is exactly one ```json fence and nothing else is accepted.
     ("valid_in_code_fence.txt", ACCEPT, None),
+    # Marker words only count as whole words: "toolshed", "trader's", "stool", "trades".
+    ("valid_words_containing_markers.json", ACCEPT, None),
+    # Weather is a short free word or phrase, not a fixed list.
+    ("valid_weather_phrase.json", ACCEPT, None),
     # extra fields
     ("extra_field_in_candidate.json", REJECT, "candidates[0]: unexpected field"),
     ("extra_field_top_level.json", REJECT, "answer: unexpected field"),
@@ -34,6 +39,8 @@ CASES = [
     # over-long text
     ("overlong_directions.json", REJECT, "candidates[0].directions: is longer than allowed"),
     ("overlong_area.json", REJECT, "candidates[0].area: is longer than allowed"),
+    ("overlong_weather.json", REJECT, "candidates[0].weather: is longer than allowed"),
+    ("bad_weather_format.json", REJECT, "candidates[0].weather: contains characters or a format"),
     # missing sources / required fields / bad values
     ("missing_sources_empty.json", REJECT, "candidates[0].sources: at least one source URL is required"),
     ("missing_sources_field.json", REJECT, "candidates[0].sources: required field is missing"),
@@ -52,6 +59,10 @@ CASES = [
     ("injection_markup.json", REJECT, "candidates[0].directions: contains a forbidden character"),
     ("injection_newline_role.json", REJECT, "candidates[0].directions: contains a forbidden character"),
     ("injection_link_in_directions.json", REJECT, "candidates[0].directions: looks like instructions or a link"),
+    ("injection_word_form_releasing.json", REJECT, "candidates[0].directions: looks like instructions"),
+    ("injection_word_form_tools.json", REJECT, "candidates[0].directions: looks like instructions"),
+    ("injection_word_form_ignored.json", REJECT, "candidates[0].directions: looks like instructions"),
+    ("injection_word_form_traded.json", REJECT, "candidates[0].directions: looks like instructions"),
     ("injection_in_species.json", REJECT, "candidates[0].species: contains characters or a format"),
     # non-JSON prose and other framing
     ("non_json_prose.txt", REJECT, "not a single JSON object"),
@@ -92,7 +103,10 @@ async def test_fixture_reply(make_bridge, fixture, expected, reason):
         # Accepted unchanged: the answer is exactly what the web agent sent.
         assert result["answer"] == json.loads(_strip_fence(raw))
         assert result["from_cache"] is False
-        assert set(result) == {"status", "from_cache", "retrieved_at", "expires_at", "sources", "answer"}
+        assert result["slugs_rechecked"] is True
+        assert set(result) == {
+            "status", "from_cache", "slugs_rechecked", "retrieved_at", "expires_at", "sources", "answer"
+        }
     else:
         assert set(result) == {"status", "reasons"}
         assert result["reasons"], "a rejection must say why"
@@ -154,7 +168,18 @@ async def test_prompt_asks_for_exactly_the_contract(make_bridge, locations):
     system_prompt, user_prompt = agent.calls[0]
     assert "exactly one JSON object" in system_prompt
     assert "Pikachu (Partner Cap form)" in user_prompt
-    assert '"additionalProperties":false' in user_prompt
-    for slug in (await locations.list_locations()):
-        assert f"- {slug}" in user_prompt
-    assert "at most 200 characters" in user_prompt
+    assert json.dumps(contract.answer_json_schema(), ensure_ascii=False, separators=(",", ":")) in user_prompt
+    for slug, name in (await locations.list_locations()).items():
+        assert f"- {slug}: {name}" in user_prompt
+    for cap in (
+        contract.MAX_CANDIDATES,
+        contract.MAX_AREA_CHARS,
+        contract.MAX_DIRECTIONS_CHARS,
+        contract.MAX_WEATHER_CHARS,
+        contract.MIN_SOURCES,
+        contract.MAX_SOURCES,
+    ):
+        assert str(cap) in user_prompt
+    assert f"at most {contract.MAX_DIRECTIONS_CHARS} characters" in user_prompt
+    for value in contract.enum_values(contract.TimeOfDay) + contract.enum_values(contract.Confidence):
+        assert f'"{value}"' in user_prompt
