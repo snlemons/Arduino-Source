@@ -9,6 +9,7 @@ import json
 
 from . import contract
 from .contract import Confidence, TimeOfDay, enum_values
+from .locations import LocationList
 from .question import Question
 
 SYSTEM_PROMPT = (
@@ -26,7 +27,7 @@ def _choices(values: list[str]) -> str:
     return ", ".join(quoted[:-1]) + " or " + quoted[-1]
 
 
-def build_user_prompt(question: Question, locations: dict[str, str]) -> str:
+def build_user_prompt(question: Question, locations: LocationList) -> str:
     location_lines = "\n".join(f"- {slug}: {name}" for slug, name in sorted(locations.items()))
     schema = json.dumps(contract.answer_json_schema(), ensure_ascii=False, separators=(",", ":"))
     return f"""Research question: where can {question.label} be found in Pokemon Legends: Z-A, close to a bench?

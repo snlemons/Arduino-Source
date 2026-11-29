@@ -23,17 +23,21 @@ LIST_LOCATIONS_TOOL = "list_locations"
 _MAX_LOCATIONS = 500
 
 
+#: Fast-travel slug -> display name.
+LocationList = dict[str, str]
+
+
 class LocationSourceError(Exception):
     """The location list could not be read. The message is generated here."""
 
 
 class LocationSource(Protocol):
-    async def list_locations(self) -> dict[str, str]:
+    async def list_locations(self) -> LocationList:
         """Return {slug: display name}."""
         ...
 
 
-def parse_location_list(data: object) -> dict[str, str]:
+def parse_location_list(data: object) -> LocationList:
     """Parse `{"locations": [{"slug", "display_name"}, ...]}`; reject anything else."""
     if not isinstance(data, dict) or set(data) != {"locations"} or not isinstance(data["locations"], list):
         raise LocationSourceError('location list must be {"locations": [...]}')
@@ -42,7 +46,7 @@ def parse_location_list(data: object) -> dict[str, str]:
         raise LocationSourceError("location list is empty")
     if len(items) > _MAX_LOCATIONS:
         raise LocationSourceError("location list is too long")
-    out: dict[str, str] = {}
+    out: LocationList = {}
     for item in items:
         if not isinstance(item, dict) or set(item) != {"slug", "display_name"}:
             raise LocationSourceError('each location must be {"slug", "display_name"}')
@@ -57,7 +61,7 @@ def parse_location_list(data: object) -> dict[str, str]:
 
 @dataclass
 class StaticLocationSource:
-    locations: dict[str, str]
+    locations: LocationList
 
     @classmethod
     def from_json_file(cls, path: Path) -> "StaticLocationSource":
@@ -67,7 +71,7 @@ class StaticLocationSource:
             raise LocationSourceError("could not read the locations file") from None
         return cls(parse_location_list(data))
 
-    async def list_locations(self) -> dict[str, str]:
+    async def list_locations(self) -> LocationList:
         return dict(self.locations)
 
 
@@ -80,7 +84,7 @@ class McpLocationSource:
     token: Optional[str] = field(default=None, repr=False)
     timeout_s: float = 30.0
 
-    async def list_locations(self) -> dict[str, str]:
+    async def list_locations(self) -> LocationList:
         import httpx2
         from mcp.client import Client
         from mcp.client.streamable_http import streamable_http_client

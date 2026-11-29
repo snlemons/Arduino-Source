@@ -11,8 +11,8 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from .cache import AnswerCache
-from .locations import LocationSource, LocationSourceError
+from .cache import AnswerCache, error_result, rejected_result
+from .locations import LocationList, LocationSource, LocationSourceError
 from .prompt import SYSTEM_PROMPT, build_user_prompt
 from .question import Question, QuestionError
 from .validate import Accepted, check_answer, validate_reply
@@ -31,9 +31,9 @@ class ResearchBridge:
         try:
             question = Question.parse(species, form)
         except QuestionError as exc:
-            return {"status": "rejected", "reasons": [str(exc)]}
+            return rejected_result([str(exc)])
 
-        slugs: Optional[dict[str, str]]
+        slugs: Optional[LocationList]
         try:
             slugs = await self.locations.list_locations()
             location_error = None
@@ -53,18 +53,18 @@ class ResearchBridge:
             log.info("research: cached answer no longer valid, asking again")
 
         if slugs is None:
-            return {"status": "error", "reasons": [location_error]}
+            return error_result(location_error)
 
         log.info("research: asking the web agent")
         try:
             reply = await self.web_agent.ask(SYSTEM_PROMPT, build_user_prompt(question, slugs))
         except WebAgentError as exc:
-            return {"status": "error", "reasons": [str(exc)]}
+            return error_result(str(exc))
 
         result = validate_reply(reply, question, slugs)
         if not isinstance(result, Accepted):
             log.info("research: reply rejected (%d reasons)", len(result.reasons))
-            return {"status": "rejected", "reasons": result.reasons}
+            return rejected_result(result.reasons)
 
         entry = self.cache.put(question, result.answer)
         log.info("research: reply accepted with %d candidates", len(result.answer.candidates))

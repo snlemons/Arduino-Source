@@ -35,9 +35,10 @@ class ChatCompletionsWebAgent:
     base_url: str
     model: str
     # Secrets are kept out of reprs (and so out of logs) with repr=False.
-    api_key: Optional[str] = field(default=None, repr=False)
-    timeout_s: float = 300.0
-    json_response_format: bool = False
+    # No defaults here: they live in Config.
+    api_key: Optional[str] = field(repr=False)
+    timeout_s: float
+    json_response_format: bool
 
     async def ask(self, system_prompt: str, user_prompt: str) -> str:
         url = self.base_url.rstrip("/") + "/chat/completions"

@@ -62,7 +62,7 @@ def _parse_str_list(value: object) -> list[str]:
     return [v.strip() for v in str(value).split(",") if v.strip()]
 
 
-def _path(value: object) -> Path:
+def _parse_path(value: object) -> Path:
     return Path(str(value))
 
 
@@ -75,8 +75,8 @@ _SETTINGS = {
     "web_agent_json_mode": ("RESEARCH_BRIDGE_WEB_AGENT_JSON_MODE", "web_agent", "json_response_format", _parse_bool),
     "pa_agent_url": ("RESEARCH_BRIDGE_PA_AGENT_URL", "pa_agent", "url", str),
     "pa_agent_token": ("RESEARCH_BRIDGE_PA_AGENT_TOKEN", "pa_agent", "token", str),
-    "locations_file": ("RESEARCH_BRIDGE_LOCATIONS_FILE", "locations", "file", _path),
-    "cache_dir": ("RESEARCH_BRIDGE_CACHE_DIR", "cache", "dir", _path),
+    "locations_file": ("RESEARCH_BRIDGE_LOCATIONS_FILE", "locations", "file", _parse_path),
+    "cache_dir": ("RESEARCH_BRIDGE_CACHE_DIR", "cache", "dir", _parse_path),
     "cache_ttl_hours": ("RESEARCH_BRIDGE_CACHE_TTL_HOURS", "cache", "ttl_hours", float),
     "http_host": ("RESEARCH_BRIDGE_HTTP_HOST", "server", "host", str),
     "http_port": ("RESEARCH_BRIDGE_HTTP_PORT", "server", "port", int),

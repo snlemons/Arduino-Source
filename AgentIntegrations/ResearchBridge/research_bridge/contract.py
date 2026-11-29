@@ -102,6 +102,9 @@ def enum_values(enum: type[Enum]) -> list[str]:
 # (including newlines), and markup/code characters that have no place in
 # "walk north past the fountain to the bench".
 FORBIDDEN_DIRECTION_CHARS = "<>{}[]`|\\$"
+# Characters never allowed in a source URL (besides control characters and
+# spaces): quotes, markup and others a plain URL doesn't need.
+FORBIDDEN_URL_CHARS = "<>\"'`\\{}|^"
 
 # Words and phrases that read as instructions to an agent rather than
 # walking directions, matched as whole words on the casefolded text. Verbs
@@ -183,7 +186,7 @@ class Candidate(BaseModel):
     @classmethod
     def _check_sources(cls, value: list[str]) -> list[str]:
         for url in value:
-            if any(ord(ch) <= 0x20 or ord(ch) == 0x7F or ch in "<>\"'`\\{}|^" for ch in url):
+            if any(ord(ch) <= 0x20 or ord(ch) == 0x7F or ch in FORBIDDEN_URL_CHARS for ch in url):
                 raise ContractError("contains a URL with forbidden characters")
             parts = urlsplit(url)
             if parts.scheme not in ("https", "http") or not parts.netloc or parts.username or parts.password:
