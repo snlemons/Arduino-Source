@@ -13,6 +13,7 @@
 #include "CommonFramework/Tools/GlobalThreadPools.h"
 #include "Integrations/AgentServer/AgentServer_ProgramBackend.h"
 #include "AgentServiceSettings.h"
+#include "AgentServiceStatusText.h"
 #include "AgentServiceManager.h"
 
 namespace PokemonAutomation{
@@ -26,61 +27,6 @@ namespace{
 
 //  How often idle agent sessions are checked for, for the status line.
 const std::chrono::seconds IDLE_CHECK_PERIOD(10);
-
-//  Agent-supplied text (e.g. its client name) is shown in a rich-text label.
-std::string escape_html(const std::string& text){
-    std::string ret;
-    for (char ch : text){
-        switch (ch){
-        case '<':
-            ret += "&lt;";
-            break;
-        case '>':
-            ret += "&gt;";
-            break;
-        case '&':
-            ret += "&amp;";
-            break;
-        case '"':
-            ret += "&quot;";
-            break;
-        default:
-            ret += ch;
-        }
-    }
-    return ret;
-}
-
-std::string describe(const AgentServiceStatus& status){
-    std::string text = "<b>Status:</b> ";
-    if (!status.error.empty()){
-        return text + "<font color=\"red\">Not running: " + escape_html(status.error) + "</font>";
-    }
-    if (!status.listening){
-        return text + "Off.";
-    }
-
-    text += "Listening at http://" + escape_html(status.bind_address) + ":" + std::to_string(status.port) + "/mcp<br>";
-    if (status.agent_connected){
-        text += "<font color=\"blue\"><b>Agent connected:</b> " + escape_html(status.agent_name) + "</font>";
-    }else{
-        text += "No agent connected.";
-    }
-    if (!status.agent_last_seen.empty()){
-        text += " Last seen at " + escape_html(status.agent_last_seen) + ".";
-    }
-    text += "<br>";
-    if (status.last_action.empty()){
-        text += "Last action: none";
-    }else{
-        text += "Last action: " + escape_html(status.last_action) + " at " + escape_html(status.last_action_time);
-        if (status.last_action_failed){
-            text += " <font color=\"red\">(failed)</font>";
-        }
-        text += " (" + std::to_string(status.tool_calls) + " tool call(s) so far)";
-    }
-    return text;
-}
 
 }
 
@@ -142,7 +88,7 @@ void AgentServiceManager::stop(){
     m_service->remove_listener(*this);
     m_service.reset();
     m_backend.reset();
-    m_settings.status.set_text(describe(AgentServiceStatus()));
+    m_settings.status.set_text(agent_status_html(AgentServiceStatus()));
 }
 
 
@@ -181,7 +127,7 @@ void AgentServiceManager::apply_settings(){
     //  m_service is alive: stop() waits for this task before resetting it.
     if (!m_settings.enabled()){
         m_service->stop();
-        m_settings.status.set_text(describe(m_service->status()));
+        m_settings.status.set_text(agent_status_html(m_service->status()));
         return;
     }
 
@@ -199,7 +145,7 @@ void AgentServiceManager::on_agent_status_changed(){
     //  Only called while m_service is alive: stop() removes this listener
     //  (which waits for running callbacks) before destroying the service.
     //  The status line's widget updates itself on the GUI thread.
-    m_settings.status.set_text(describe(m_service->status()));
+    m_settings.status.set_text(agent_status_html(m_service->status()));
 }
 
 void AgentServiceManager::run() noexcept{

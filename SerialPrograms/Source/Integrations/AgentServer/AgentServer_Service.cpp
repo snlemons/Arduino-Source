@@ -143,29 +143,22 @@ std::string AgentService::start(const AgentServiceConfig& config){
             }
         }
 
+        AgentServiceStatus status;
         if (error.empty()){
             m_logger.log("[AgentServer] Listening on " + address + ", port " + std::to_string(config.port), COLOR_BLUE);
-            {
-                std::lock_guard<Mutex> slg(m_status_lock);
-                m_status = AgentServiceStatus();
-                m_status.listening = true;
-                m_status.bind_address = address;
-                m_status.port = config.port;
-                m_session_count = 0;
-            }
+            status.listening = true;
+            status.bind_address = address;
+            status.port = config.port;
             m_mcp = std::move(mcp);
             m_http = std::move(http);
         }else{
             m_logger.log("[AgentServer] Not started: " + error, COLOR_RED);
             if (http){
-                http->stop();
-                http->remove_listener(static_cast<AbstractHttpServer::Listener&>(*this));
+                shut_down(*http);
             }
-            std::lock_guard<Mutex> slg(m_status_lock);
-            m_status = AgentServiceStatus();
-            m_status.error = error;
-            m_session_count = 0;
+            status.error = error;
         }
+        reset_status(std::move(status));
     }
     report_status_changed();
     return error;
@@ -179,21 +172,29 @@ void AgentService::stop(){
         }
         stop_locked();
         m_logger.log("[AgentServer] Stopped.", COLOR_BLUE);
-        std::lock_guard<Mutex> slg(m_status_lock);
-        m_status = AgentServiceStatus();
-        m_session_count = 0;
+        reset_status(AgentServiceStatus());
     }
     report_status_changed();
 }
 
 void AgentService::stop_locked(){
     if (m_http){
-        //  Waits for the request in flight, which may still use m_mcp.
-        m_http->stop();
-        m_http->remove_listener(static_cast<AbstractHttpServer::Listener&>(*this));
+        //  Waits for the requests in flight, which may still use m_mcp.
+        shut_down(*m_http);
         m_http.reset();
     }
     m_mcp.reset();
+}
+
+void AgentService::shut_down(HttpServer& http){
+    http.stop();
+    http.remove_listener(static_cast<AbstractHttpServer::Listener&>(*this));
+}
+
+void AgentService::reset_status(AgentServiceStatus status){
+    std::lock_guard<Mutex> lg(m_status_lock);
+    m_status = std::move(status);
+    m_session_count = 0;
 }
 
 void AgentService::expire_idle_sessions(){
@@ -248,7 +249,7 @@ void AgentService::on_request(){
     }
     report_status_changed();
 }
-void AgentService::on_tool_call(const std::string& tool_name, const nlohmann::json&){
+void AgentService::on_tool_call(const std::string& tool_name){
     std::string now = now_text();
     {
         std::lock_guard<Mutex> lg(m_status_lock);

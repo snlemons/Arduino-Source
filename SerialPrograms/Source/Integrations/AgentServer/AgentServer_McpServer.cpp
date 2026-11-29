@@ -19,31 +19,15 @@ using Response = AbstractHttpServer::Response;
 
 
 
-McpContent McpContent::make_text(std::string text){
-    McpContent ret;
-    ret.type = Type::TEXT;
-    ret.text = std::move(text);
-    return ret;
-}
-McpContent McpContent::make_image(std::string base64_data, std::string mime_type){
-    McpContent ret;
-    ret.type = Type::IMAGE;
-    ret.base64_data = std::move(base64_data);
-    ret.mime_type = std::move(mime_type);
-    return ret;
-}
-McpToolResult McpToolResult::text(std::string message){
-    McpToolResult ret;
-    ret.content.emplace_back(McpContent::make_text(std::move(message)));
-    return ret;
-}
 McpToolResult McpToolResult::error(std::string message){
-    McpToolResult ret = text(std::move(message));
+    McpToolResult ret;
+    ret.text = std::move(message);
     ret.is_error = true;
     return ret;
 }
 McpToolResult McpToolResult::json_object(json object){
-    McpToolResult ret = text(object.dump());
+    McpToolResult ret;
+    ret.text = object.dump();
     ret.structured = std::move(object);
     return ret;
 }
@@ -135,21 +119,12 @@ std::string arguments_for_log(const json& arguments){
 }
 
 json to_json(const McpToolResult& result){
+    json block = {
+        {"type", "text"},
+        {"text", result.text},
+    };
     json content = json::array();
-    for (const McpContent& block : result.content){
-        if (block.type == McpContent::Type::IMAGE){
-            content.push_back({
-                {"type", "image"},
-                {"data", block.base64_data},
-                {"mimeType", block.mime_type},
-            });
-        }else{
-            content.push_back({
-                {"type", "text"},
-                {"text", block.text},
-            });
-        }
-    }
+    content.push_back(std::move(block));
     json ret = {
         {"content", std::move(content)},
         {"isError", result.is_error},
@@ -189,10 +164,6 @@ McpServer::McpServer(
     , m_observer(observer)
 {}
 
-size_t McpServer::active_sessions() const{
-    std::lock_guard<Mutex> lg(m_lock);
-    return m_sessions.size();
-}
 
 void McpServer::report_sessions_ended(size_t count){
     if (m_observer == nullptr){
@@ -490,7 +461,7 @@ json McpServer::handle_tools_call(const json& params){
     //  calls show up too.
     m_logger.log("[AgentServer] Tool call: " + tool.name + " " + arguments_for_log(arguments), COLOR_BLUE);
     if (m_observer != nullptr){
-        m_observer->on_tool_call(tool.name, arguments);
+        m_observer->on_tool_call(tool.name);
     }
 
     std::string error = m_definitions.validate_arguments(tool, arguments);
@@ -509,8 +480,8 @@ json McpServer::handle_tools_call(const json& params){
     }
     auto millis = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
     std::string summary = "[AgentServer] " + tool.name + (result.is_error ? " failed" : " done") + " (" + std::to_string(millis) + " ms)";
-    if (result.is_error && !result.content.empty()){
-        summary += ": " + result.content.front().text;
+    if (result.is_error){
+        summary += ": " + result.text;
     }
     m_logger.log(summary, result.is_error ? COLOR_RED : COLOR_DARKGREEN);
     if (m_observer != nullptr){

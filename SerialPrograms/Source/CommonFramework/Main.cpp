@@ -1,5 +1,6 @@
 
 #include <cstdlib>
+#include <chrono>
 #include <iostream>
 //#include <QTextStream>
 #include <QApplication>
@@ -54,6 +55,10 @@
 using namespace PokemonAutomation;
 
 Q_DECLARE_METATYPE(std::string)
+
+//  For --agent-api-test-server: how long the fake backend's list_programs
+//  takes, so the official-client check's concurrent calls really overlap.
+const std::chrono::milliseconds AGENT_TEST_SERVER_LIST_PROGRAMS_DELAY(300);
 
 void set_working_directory(){
     const std::string app_dir = Filesystem::application_binary_directory().string_slash_normalized();
@@ -291,7 +296,7 @@ int run_program(int argc, char *argv[]){
         return AgentServer::run_agent_test_server(
             global_logger_command_line(),
             GlobalThreadPools::unlimited_normal(),
-            std::chrono::milliseconds(300)
+            AGENT_TEST_SERVER_LIST_PROGRAMS_DELAY
         );
     }
     if (GlobalSettings::instance().COMMAND_LINE_TEST_MODE){

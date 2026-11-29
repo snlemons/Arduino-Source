@@ -4,6 +4,7 @@
  *
  */
 
+#include "Integrations/AgentServer/AgentServer_Defaults.h"
 #include "Integrations/AgentServer/AgentServer_RandomHex.h"
 #include "AgentServiceSettings.h"
 
@@ -26,16 +27,16 @@ AgentServiceSettingsOption::AgentServiceSettingsOption()
     , status("<b>Status:</b> Off.")
     , bind_address(
         false,
-        "<b>Bind Address:</b><br>The network address to listen on. "
+        "<b>Bind Address:</b><br>The IPv4 address to listen on (or \"localhost\"). "
         "127.0.0.1 accepts only this computer. "
-        "0.0.0.0 accepts every network: only use it with a firewall, e.g. for an agent in a container.",
+        "0.0.0.0 accepts every network, e.g. for an agent in a container: only use it with a firewall.",
         LockMode::UNLOCK_WHILE_RUNNING,
-        "127.0.0.1", "127.0.0.1"
+        AgentServer::DEFAULT_BIND_ADDRESS, AgentServer::DEFAULT_BIND_ADDRESS
     )
     , port(
         "<b>Port:</b>",
         LockMode::UNLOCK_WHILE_RUNNING,
-        8765, 1, 65535
+        AgentServer::DEFAULT_PORT, 1, 65535
     )
     , token(
         false,

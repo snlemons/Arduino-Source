@@ -63,10 +63,12 @@ layer is upstream's Qt-free `Common/Cpp/HttpServer`.
 | `AgentServer_Tools.*` | The tools: arguments → backend calls → tool result. |
 | `AgentServer_Service.*` | The service: `HttpServer` + MCP + tools on a backend, plus the status the GUI shows. No settings, no GUI, no Qt. |
 | `AgentServer_ProgramBackend.*` | The production backend. |
+| `AgentServer_Defaults.h` | The default bind address and port, shared by the service and the settings. |
 | `AgentServer_RandomHex.*` | Random session IDs and access tokens. |
 | `AgentServer_FakeBackend.h` | The fake backend for the tests. |
 | `AgentServer_TestHarness.*`, `AgentServer_Tests.*`, `agent_mcp_client_check.py` | The tests (see below). |
 | `../AgentServiceSettings.*` | The "Agent API (MCP)" Global Settings group. |
+| `../AgentServiceStatusText.*` | The group's status line, rendered from the service's status. |
 | `../AgentServiceManager.*` | Starts/stops the service from the settings and on app start/exit; updates the status line. |
 
 The service serves up to 8 connections at once (`HttpServer`'s `max_connections`):

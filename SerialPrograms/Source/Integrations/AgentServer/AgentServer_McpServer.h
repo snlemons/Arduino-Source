@@ -48,29 +48,16 @@ namespace PokemonAutomation{
 namespace AgentServer{
 
 
-//  One content block of a tool result.
-struct McpContent{
-    enum class Type{ TEXT, IMAGE };
-    Type type = Type::TEXT;
-    std::string text;               //  TEXT
-    std::string base64_data;        //  IMAGE
-    std::string mime_type;          //  IMAGE, e.g. "image/jpeg"
-
-    static McpContent make_text(std::string text);
-    static McpContent make_image(std::string base64_data, std::string mime_type);
-};
-
-//  What a tool returns. `is_error` marks a failure the agent should see and react
-//  to (bad arguments, no program open, the program is running, ...).
+//  What a tool returns: one text block. `is_error` marks a failure the agent
+//  should see and react to (bad arguments, no program open, ...).
 struct McpToolResult{
-    std::vector<McpContent> content;
+    std::string text;
     bool is_error = false;
 
-    //  If not null, sent as "structuredContent" (an object), next to a text block
-    //  holding the same JSON for clients that only read text.
+    //  If not null, sent as "structuredContent" (an object); `text` then holds
+    //  the same JSON for clients that only read text.
     nlohmann::json structured;
 
-    static McpToolResult text(std::string message);
     static McpToolResult error(std::string message);
     static McpToolResult json_object(nlohmann::json object);
 };
@@ -99,7 +86,7 @@ public:
     virtual void on_session_ended(){}
     //  An authorized request arrived (any method).
     virtual void on_request(){}
-    virtual void on_tool_call(const std::string& /*tool_name*/, const nlohmann::json& /*arguments*/){}
+    virtual void on_tool_call(const std::string& /*tool_name*/){}
     virtual void on_tool_finished(const std::string& /*tool_name*/, bool /*is_error*/){}
 };
 
@@ -139,8 +126,6 @@ public:
 
     //  Protocol versions accepted in initialize, newest first.
     static const std::vector<std::string>& supported_protocol_versions();
-
-    size_t active_sessions() const;
 
 private:
     using Clock = std::chrono::steady_clock;

@@ -24,6 +24,7 @@
 #include "Common/Cpp/Concurrency/ConditionVariable.h"
 #include "Common/Cpp/Concurrency/Mutex.h"
 #include "Common/Cpp/HttpServer/AbstractHttpServer.h"
+#include "AgentServer_Defaults.h"
 #include "AgentServer_McpServer.h"
 #include "AgentServer_Tools.h"
 
@@ -43,8 +44,8 @@ const AgentToolDefinitions& app_tool_definitions();
 
 struct AgentServiceConfig{
     //  An IPv4 address ("127.0.0.1", "0.0.0.0", ...) or "localhost".
-    std::string bind_address = "127.0.0.1";
-    uint16_t port = 8765;
+    std::string bind_address = DEFAULT_BIND_ADDRESS;
+    uint16_t port = DEFAULT_PORT;
     McpServerConfig mcp;        //  the access token is required
 };
 
@@ -97,13 +98,17 @@ public:
 
 private:
     void stop_locked();
+    //  Stop `http` (waiting for its requests in flight) and stop listening to it.
+    void shut_down(HttpServer& http);
+    //  Replace the status, e.g. on start or stop; no session is open then.
+    void reset_status(AgentServiceStatus status);
     void report_status_changed();
 
     //  McpServerObserver
     virtual void on_session_started(const std::string& client_name) override;
     virtual void on_session_ended() override;
     virtual void on_request() override;
-    virtual void on_tool_call(const std::string& tool_name, const nlohmann::json& arguments) override;
+    virtual void on_tool_call(const std::string& tool_name) override;
     virtual void on_tool_finished(const std::string& tool_name, bool is_error) override;
 
     //  AbstractHttpServer::Listener
