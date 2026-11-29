@@ -220,9 +220,9 @@ std::string ProgramTracker::run_on_program(
 
 
 
-//  One open_program() call. Guarded by m_lock.
-struct ProgramTracker::OpenRequest{
-    bool started = false;       //  The GUI thread has begun opening the program.
+//  One run_on_gui_thread() call. Guarded by m_lock.
+struct ProgramTracker::GuiTask{
+    bool started = false;       //  The GUI thread has begun running the task.
     bool abandoned = false;     //  The caller stopped waiting before it began.
     bool done = false;
     std::string error;
@@ -265,27 +265,84 @@ std::string ProgramTracker::open_program(const std::string& identifier, std::chr
     return error;
 }
 std::string ProgramTracker::wait_for_open_program(const std::string& identifier, std::chrono::milliseconds timeout){
-    std::shared_ptr<OpenRequest> request = std::make_shared<OpenRequest>();
+    GuiTaskText text{
+        .function = "open_program",
+        .cant = "programs can't be opened",
+        .not_done = "program '" + identifier + "' was not opened",
+        .doing = "opening program '" + identifier + "'",
+        .check = "check with program_status whether it opened",
+    };
+    return run_on_gui_thread(
+        text,
+        [this]{
+            return first_program_busy_error();
+        },
+        [this, identifier](TrackableProgramList& program_list){
+            {
+                std::lock_guard<Mutex> lg(m_lock);
+                std::string error = first_program_busy_error();
+                if (!error.empty()){
+                    return error;
+                }
+            }
+            //  Without m_lock: opening and closing panels adds and removes
+            //  programs.
+            return program_list.open_program(identifier);
+        },
+        timeout
+    );
+}
+std::string ProgramTracker::run_on_gui_thread(
+    const GuiTaskText& text,
+    const std::function<std::string()>& precheck,
+    std::function<std::string(TrackableProgramList& program_list)> task,
+    std::chrono::milliseconds timeout
+){
+    std::shared_ptr<GuiTask> request = std::make_shared<GuiTask>();
 
     std::unique_lock<Mutex> lg(m_lock);
     if (m_program_list == nullptr){
-        return "programs can't be opened now: the program list isn't shown (SerialPrograms is starting or closing)";
+        return text.cant + " now: the program list isn't shown (SerialPrograms is starting or closing)";
     }
     if (std::this_thread::get_id() == m_gui_thread){
-        //  Waiting here would hold up the GUI thread, which opens the program.
-        return "open_program() can't be called on the GUI thread";
+        //  Waiting here would hold up the GUI thread, which runs the task.
+        return text.function + "() can't be called on the GUI thread";
     }
-    std::string error = first_program_busy_error();
-    if (!error.empty()){
-        return error;
+    if (precheck){
+        std::string error = precheck();
+        if (!error.empty()){
+            return error;
+        }
     }
 
     //  m_lock keeps the program list alive while this posts to it:
     //  set_program_list() takes the lock.
-    m_program_list->post_to_gui_thread([this, request, identifier]{
-        run_open_request(*request, identifier);
+    m_program_list->post_to_gui_thread([this, request, task = std::move(task)]{
+        TrackableProgramList* program_list;
+        {
+            std::lock_guard<Mutex> lg(m_lock);
+            if (request->abandoned){
+                return;
+            }
+            request->started = true;
+            program_list = m_program_list;
+        }
+        std::string error;
+        if (program_list == nullptr){
+            error = "SerialPrograms is closing";
+        }else{
+            //  The program list can't go away while the task runs: it is
+            //  only removed on this (the GUI) thread.
+            error = task(*program_list);
+        }
+        {
+            std::lock_guard<Mutex> lg(m_lock);
+            request->done = true;
+            request->error = std::move(error);
+        }
+        m_gui_task_cv.notify_all();
     });
-    m_open_cv.wait_for(lg, timeout, [&]{
+    m_gui_task_cv.wait_for(lg, timeout, [&]{
         return request->done || m_program_list == nullptr;
     });
 
@@ -294,43 +351,15 @@ std::string ProgramTracker::wait_for_open_program(const std::string& identifier,
     }
     std::string waited = std::to_string(std::chrono::duration_cast<std::chrono::seconds>(timeout).count()) + " s";
     if (request->started){
-        return "SerialPrograms hasn't finished opening program '" + identifier + "' after " + waited +
-            "; check with program_status whether it opened";
+        return "SerialPrograms hasn't finished " + text.doing + " after " + waited + "; " + text.check;
     }
     request->abandoned = true;
     if (m_program_list == nullptr){
-        return "SerialPrograms is closing; program '" + identifier + "' was not opened";
+        return "SerialPrograms is closing; " + text.not_done;
     }
     //  The GUI thread didn't get to the request: it is held up, most likely
     //  by a nested event loop that doesn't run queued calls.
-    return "program '" + identifier + "' was not opened within " + waited + ": " + NESTED_EVENT_LOOP_ERROR;
-}
-void ProgramTracker::run_open_request(OpenRequest& request, const std::string& identifier){
-    TrackableProgramList* program_list;
-    std::string error;
-    {
-        std::lock_guard<Mutex> lg(m_lock);
-        if (request.abandoned){
-            return;
-        }
-        request.started = true;
-        program_list = m_program_list;
-        error = first_program_busy_error();
-    }
-    if (program_list == nullptr){
-        error = "SerialPrograms is closing";
-    }else if (error.empty()){
-        //  Without m_lock: opening and closing panels adds and removes
-        //  programs. The program list can't go away meanwhile: it is only
-        //  removed on this (the GUI) thread.
-        error = program_list->open_program(identifier);
-    }
-    {
-        std::lock_guard<Mutex> lg(m_lock);
-        request.done = true;
-        request.error = std::move(error);
-    }
-    m_open_cv.notify_all();
+    return text.not_done + " within " + waited + ": " + NESTED_EVENT_LOOP_ERROR;
 }
 void ProgramTracker::set_program_list(TrackableProgramList* program_list){
     {
@@ -338,7 +367,7 @@ void ProgramTracker::set_program_list(TrackableProgramList* program_list){
         m_program_list = program_list;
         m_gui_thread = program_list == nullptr ? std::thread::id() : std::this_thread::get_id();
     }
-    m_open_cv.notify_all();
+    m_gui_task_cv.notify_all();
 }
 
 

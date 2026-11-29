@@ -81,7 +81,7 @@ public:
 std::string program_busy_error(const std::string& identifier, ProgramState state);
 
 //  Why the GUI thread can't open a program now: it is inside a nested event
-//  loop (see TrackableProgramList::open_program()).
+//  loop (see TrackableProgramList::in_nested_event_loop()).
 extern const std::string NESTED_EVENT_LOOP_ERROR;
 
 
@@ -92,11 +92,16 @@ public:
     //  The task never runs if the program list goes away first.
     virtual void post_to_gui_thread(std::function<void()> task) = 0;
 
+    //  GUI thread only. Whether this runs inside a nested event loop (a
+    //  modal dialog box, a native file dialog, processEvents()), whose code
+    //  may be using what a request would replace or change.
+    virtual bool in_nested_event_loop() const = 0;
+
     //  GUI thread only. Opens the program's panel as if the user had picked
     //  it from the program list. Returns "" on success, otherwise an error:
     //  NESTED_EVENT_LOOP_ERROR when called from inside a nested event loop
-    //  (a modal dialog box, a native file dialog, processEvents()), whose
-    //  code may be using the panel that would be replaced.
+    //  (in_nested_event_loop()), whose code may be using the panel that
+    //  would be replaced.
     virtual std::string open_program(const std::string& identifier) = 0;
 };
 

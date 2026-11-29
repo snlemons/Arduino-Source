@@ -56,6 +56,8 @@ private:
 
     // implements TrackableProgramList::post_to_gui_thread()
     virtual void post_to_gui_thread(std::function<void()> task) override;
+    // implements TrackableProgramList::in_nested_event_loop()
+    virtual bool in_nested_event_loop() const override;
     // implements TrackableProgramList::open_program()
     virtual std::string open_program(const std::string& identifier) override;
 

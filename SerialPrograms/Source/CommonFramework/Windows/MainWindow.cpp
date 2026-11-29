@@ -452,19 +452,23 @@ void MainWindow::post_to_gui_thread(std::function<void()> task){
     //  is dropped, without running, if this window is destroyed first.
     QMetaObject::invokeMethod(this, std::move(task), Qt::QueuedConnection);
 }
-std::string MainWindow::open_program(const std::string& identifier){
-    //  Only open from the app's main event loop, with nothing else of the
-    //  app's on the stack. A modal dialog box, a native file dialog or a
-    //  processEvents() call runs a nested event loop from inside some code,
-    //  and that code may be using the panel that opening would replace.
-    //  loopLevel() counts the QEventLoops; event_depth() also counts nested
-    //  loops that aren't QEventLoops (native dialogs, processEvents()).
+bool MainWindow::in_nested_event_loop() const{
+    //  A modal dialog box, a native file dialog or a processEvents() call
+    //  runs a nested event loop from inside some code, and that code may be
+    //  using what a request would replace or change. loopLevel() counts the
+    //  QEventLoops; event_depth() also counts nested loops that aren't
+    //  QEventLoops (native dialogs, processEvents()).
     //
     //  "Depth 1 is the main loop" only holds once application.exec() runs.
     //  It does here: requests come from the agent API, which starts
     //  (AgentServiceManager::start() in Main.cpp) after this window is
     //  constructed and right before exec().
-    if (QThread::currentThread()->loopLevel() != 1 || EventDepthApplication::event_depth() != 1){
+    return QThread::currentThread()->loopLevel() != 1 || EventDepthApplication::event_depth() != 1;
+}
+std::string MainWindow::open_program(const std::string& identifier){
+    //  Only open from the app's main event loop, with nothing else of the
+    //  app's on the stack.
+    if (in_nested_event_loop()){
         return NESTED_EVENT_LOOP_ERROR;
     }
     std::string error = m_program_list->open_program(identifier);

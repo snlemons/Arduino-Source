@@ -145,13 +145,34 @@ private:
 
 
 private:
-    struct OpenRequest;
+    struct GuiTask;
+
+    //  What run_on_gui_thread()'s errors say about a request.
+    struct GuiTaskText{
+        std::string function;   //  e.g. "open_program", for "open_program() can't be called on the GUI thread"
+        std::string cant;       //  e.g. "programs can't be opened", for "... now: the program list isn't shown"
+        std::string not_done;   //  e.g. "program 'X' was not opened"
+        std::string doing;      //  e.g. "opening program 'X'"
+        std::string check;      //  what to do if it didn't finish, e.g. "check with program_status whether it opened"
+    };
+
+    //  Posts "task" to the GUI thread through the program list and waits up
+    //  to "timeout" for it. Returns the task's result, or why it didn't run
+    //  or finish, worded with "text". "precheck", if not empty, runs first,
+    //  under m_lock; an error from it is returned without posting.
+    //
+    //  The task runs without m_lock. It may outlive this call (if it doesn't
+    //  finish in time), so it must not capture the caller's locals by
+    //  reference.
+    std::string run_on_gui_thread(
+        const GuiTaskText& text,
+        const std::function<std::string()>& precheck,
+        std::function<std::string(TrackableProgramList& program_list)> task,
+        std::chrono::milliseconds timeout
+    );
 
     //  open_program() without the logging.
     std::string wait_for_open_program(const std::string& identifier, std::chrono::milliseconds timeout);
-
-    //  GUI thread: runs an open_program() request.
-    void run_open_request(OpenRequest& request, const std::string& identifier);
 
     //  Under m_lock. The program_busy_error() of the first running or
     //  stopping program, or "" if there is none.
@@ -196,7 +217,7 @@ private:
 
     TrackableProgramList* m_program_list = nullptr;
     std::thread::id m_gui_thread;   //  the thread that set m_program_list
-    ConditionVariable m_open_cv;   //  an open request finished, or the program list changed
+    ConditionVariable m_gui_task_cv;    //  a GUI task finished, or the program list changed
 
     ConditionVariable m_users_cv;  //  a ProgramData's "users" went down
 
