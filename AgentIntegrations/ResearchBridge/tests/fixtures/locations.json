@@ -1,0 +1,272 @@
+{
+  "locations": [
+    {
+      "slug": "centrico-plaza",
+      "display_name": "Centrico Plaza"
+    },
+    {
+      "slug": "gare-de-lumiose",
+      "display_name": "Gare De Lumiose"
+    },
+    {
+      "slug": "pokemon-research-lab",
+      "display_name": "Pokémon Research Lab"
+    },
+    {
+      "slug": "hotel-z",
+      "display_name": "Hotel Z"
+    },
+    {
+      "slug": "vert-pokemon-center",
+      "display_name": "Vert Pokémon Center"
+    },
+    {
+      "slug": "racine-construction",
+      "display_name": "Racine Construction"
+    },
+    {
+      "slug": "restaurant-le-nah",
+      "display_name": "Restaurant Le Nah"
+    },
+    {
+      "slug": "cafe-cyclone",
+      "display_name": "Cafe Cyclone"
+    },
+    {
+      "slug": "cafe-classe",
+      "display_name": "Cafe Classe"
+    },
+    {
+      "slug": "cafe-introversion",
+      "display_name": "Cafe Introversion"
+    },
+    {
+      "slug": "nouveau-cafe",
+      "display_name": "Nouveau Cafe"
+    },
+    {
+      "slug": "rust-syndicate-office",
+      "display_name": "Rust Syndicate Office"
+    },
+    {
+      "slug": "lumiose-sewers-1",
+      "display_name": "Lumiose Sewers 1"
+    },
+    {
+      "slug": "bleu-pokemon-center",
+      "display_name": "Bleu Pokémon Center"
+    },
+    {
+      "slug": "vernal-pokemon-center",
+      "display_name": "Vernal Pokémon Center"
+    },
+    {
+      "slug": "cafe-woof",
+      "display_name": "Cafe Woof"
+    },
+    {
+      "slug": "cafe-soleil",
+      "display_name": "Cafe Soleil"
+    },
+    {
+      "slug": "shutterbug-cafe",
+      "display_name": "Shutterbug Cafe"
+    },
+    {
+      "slug": "nouveau-cafe-truck-no-2",
+      "display_name": "Nouveau Cafe Truck No. 2"
+    },
+    {
+      "slug": "quasartico-inc",
+      "display_name": "Quasartico Inc"
+    },
+    {
+      "slug": "lysandre-cafe",
+      "display_name": "Lysandre Cafe"
+    },
+    {
+      "slug": "lumiose-sewers-2",
+      "display_name": "Lumiose Sewers 2"
+    },
+    {
+      "slug": "magenta-pokemon-center",
+      "display_name": "Magenta Pokémon Center"
+    },
+    {
+      "slug": "magenta-plaza-pokemon-center",
+      "display_name": "Magenta Plaza Pokémon Center"
+    },
+    {
+      "slug": "cafe-pokemon-amie",
+      "display_name": "Cafe Pokémon Amie"
+    },
+    {
+      "slug": "cafe-rouleau",
+      "display_name": "Cafe Rouleau"
+    },
+    {
+      "slug": "cafe-gallant",
+      "display_name": "Cafe Gallant"
+    },
+    {
+      "slug": "cafe-triste",
+      "display_name": "Cafe Triste"
+    },
+    {
+      "slug": "nouveau-cafe-truck-no-3",
+      "display_name": "Nouveau Cafe Truck No. 3"
+    },
+    {
+      "slug": "hotel-richissime",
+      "display_name": "Hotel Richissime"
+    },
+    {
+      "slug": "looker-bureau",
+      "display_name": "Looker Bureau"
+    },
+    {
+      "slug": "lumiose-museum",
+      "display_name": "Lumiose Museum"
+    },
+    {
+      "slug": "rouge-pokemon-center",
+      "display_name": "Rouge Pokémon Center"
+    },
+    {
+      "slug": "centrico-pokemon-center",
+      "display_name": "Centrico Pokémon Center"
+    },
+    {
+      "slug": "restaurant-le-yeah",
+      "display_name": "Restaurant Le Yeah"
+    },
+    {
+      "slug": "sushi-high-roller",
+      "display_name": "Sushi High Roller"
+    },
+    {
+      "slug": "restaurant-le-wow",
+      "display_name": "Restaurant Le Wow"
+    },
+    {
+      "slug": "justice-dojo",
+      "display_name": "Justice Dojo"
+    },
+    {
+      "slug": "jaune-pokemon-center",
+      "display_name": "Jaune Pokémon Center"
+    },
+    {
+      "slug": "hibernal-pokemon-center",
+      "display_name": "Hibernal Pokémon Center"
+    },
+    {
+      "slug": "cafe-ultimo",
+      "display_name": "Cafe Ultimo"
+    },
+    {
+      "slug": "cafe-action",
+      "display_name": "Cafe Action"
+    },
+    {
+      "slug": "cafe-kizuna",
+      "display_name": "Cafe Kizuna"
+    },
+    {
+      "slug": "cafe-bataille",
+      "display_name": "Cafe Bataille"
+    },
+    {
+      "slug": "wild-zone-1",
+      "display_name": "Wild Zone 1"
+    },
+    {
+      "slug": "wild-zone-2",
+      "display_name": "Wild Zone 2"
+    },
+    {
+      "slug": "wild-zone-3",
+      "display_name": "Wild Zone 3"
+    },
+    {
+      "slug": "wild-zone-4",
+      "display_name": "Wild Zone 4"
+    },
+    {
+      "slug": "wild-zone-5",
+      "display_name": "Wild Zone 5"
+    },
+    {
+      "slug": "wild-zone-6",
+      "display_name": "Wild Zone 6"
+    },
+    {
+      "slug": "wild-zone-7",
+      "display_name": "Wild Zone 7"
+    },
+    {
+      "slug": "wild-zone-8",
+      "display_name": "Wild Zone 8"
+    },
+    {
+      "slug": "wild-zone-9",
+      "display_name": "Wild Zone 9"
+    },
+    {
+      "slug": "wild-zone-10",
+      "display_name": "Wild Zone 10"
+    },
+    {
+      "slug": "wild-zone-11",
+      "display_name": "Wild Zone 11"
+    },
+    {
+      "slug": "wild-zone-12",
+      "display_name": "Wild Zone 12"
+    },
+    {
+      "slug": "wild-zone-13",
+      "display_name": "Wild Zone 13"
+    },
+    {
+      "slug": "wild-zone-14",
+      "display_name": "Wild Zone 14"
+    },
+    {
+      "slug": "wild-zone-15",
+      "display_name": "Wild Zone 15"
+    },
+    {
+      "slug": "wild-zone-16",
+      "display_name": "Wild Zone 16"
+    },
+    {
+      "slug": "wild-zone-17",
+      "display_name": "Wild Zone 17"
+    },
+    {
+      "slug": "wild-zone-18",
+      "display_name": "Wild Zone 18"
+    },
+    {
+      "slug": "wild-zone-19",
+      "display_name": "Wild Zone 19"
+    },
+    {
+      "slug": "wild-zone-20",
+      "display_name": "Wild Zone 20"
+    },
+    {
+      "slug": "battle-zone-1",
+      "display_name": "Battle Zone 1"
+    },
+    {
+      "slug": "battle-zone-2",
+      "display_name": "Battle Zone 2"
+    },
+    {
+      "slug": "battle-zone-3",
+      "display_name": "Battle Zone 3"
+    }
+  ]
+}

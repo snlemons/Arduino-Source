@@ -1,0 +1,33 @@
+# Copy to research_bridge.local.toml (gitignored) and fill in.
+# Every setting can also be given as an environment variable, which wins
+# over this file. Never commit the real file.
+
+[web_agent]
+# OpenAI-compatible chat-completions endpoint of the web-enabled agent.
+# The bridge POSTs to <base_url>/chat/completions.
+base_url = "http://127.0.0.1:8000/v1"   # example; RESEARCH_BRIDGE_WEB_AGENT_BASE_URL
+model = "web-research"                   # RESEARCH_BRIDGE_WEB_AGENT_MODEL
+api_key = ""                             # RESEARCH_BRIDGE_WEB_AGENT_API_KEY
+timeout_s = 300                          # RESEARCH_BRIDGE_WEB_AGENT_TIMEOUT_S
+json_response_format = false             # RESEARCH_BRIDGE_WEB_AGENT_JSON_MODE (sends response_format=json_object)
+
+[pa_agent]
+# PA's agent API (MCP over Streamable HTTP); used for list_locations.
+url = "http://127.0.0.1:8765/mcp"        # example; RESEARCH_BRIDGE_PA_AGENT_URL
+token = ""                               # RESEARCH_BRIDGE_PA_AGENT_TOKEN
+
+[locations]
+# Alternative to [pa_agent]: a static JSON list of slugs (see tests/fixtures/locations.json).
+# file = "locations.json"                # RESEARCH_BRIDGE_LOCATIONS_FILE
+
+[cache]
+# Relative paths in this file are relative to this file.
+# dir = "cache"                          # RESEARCH_BRIDGE_CACHE_DIR (default: cache/ in this folder)
+ttl_hours = 24                           # RESEARCH_BRIDGE_CACHE_TTL_HOURS
+
+[server]
+# Only used with --transport http.
+host = "127.0.0.1"                       # RESEARCH_BRIDGE_HTTP_HOST
+port = 8766                              # RESEARCH_BRIDGE_HTTP_PORT
+token = ""                               # RESEARCH_BRIDGE_HTTP_TOKEN (required for HTTP)
+allowed_hosts = []                       # RESEARCH_BRIDGE_HTTP_ALLOWED_HOSTS, e.g. ["host.docker.internal:*"]
