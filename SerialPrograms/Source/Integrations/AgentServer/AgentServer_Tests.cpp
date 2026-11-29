@@ -12,6 +12,7 @@
 #include <set>
 #include <thread>
 #include "Common/Cpp/TestRunners/UnitTestDatabase.h"
+#include "Integrations/ProgramTracker.h"
 #include "AgentServer_ProgramBackend.h"
 #include "AgentServer_TestHarness.h"
 #include "AgentServer_Tests.h"
@@ -222,7 +223,10 @@ void check_status(const json& status, const std::string& identifier, const std::
     test_check(status["state"] == state, "Wrong state: " + status.dump());
     test_check(status["stats"] == stats, "Wrong stats: " + status.dump());
     std::string time = status["last_state_change"].get<std::string>();
-    test_check(time.size() == 20 && time[10] == 'T' && time.back() == 'Z', "last_state_change isn't a UTC time: " + time);
+    test_check(
+        time.size() == 24 && time[10] == 'T' && time[19] == '.' && time.back() == 'Z',
+        "last_state_change isn't a UTC time in milliseconds: " + time
+    );
 }
 
 
@@ -267,8 +271,8 @@ void test_open_program_unknown(Logger& logger, ThreadPool& thread_pool){
 }
 
 
-//  While the open program runs or stops, opening another is refused and the
-//  open program stays open.
+//  While the open program is running or stopping, opening another is refused
+//  and the open program stays open.
 void test_open_program_while_running(Logger& logger, ThreadPool& thread_pool){
     AgentServiceFixture fixture(logger, thread_pool);
     McpTestClient client = fixture.make_client();
@@ -286,6 +290,10 @@ void test_open_program_while_running(Logger& logger, ThreadPool& thread_pool){
 
     fixture.backend.set_program_state(ProgramState::STOPPED);
     check_status(call_ok(client, "open_program", {{"identifier", BOX_SORTER}}), BOX_SORTER, "stopped", "");
+
+    //  A program that isn't ready yet doesn't block opening another.
+    fixture.backend.set_program_state(ProgramState::NOT_READY);
+    check_status(call_ok(client, "open_program", {{"identifier", BENCH_SIT}}), BENCH_SIT, "stopped", "");
 }
 
 
@@ -302,8 +310,7 @@ void test_program_status(Logger& logger, ThreadPool& thread_pool){
     call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
     std::string opened = call_ok(client, "program_status")["last_state_change"].get<std::string>();
 
-    //  last_state_change has whole seconds.
-    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
     fixture.backend.set_program_state(ProgramState::RUNNING);
     fixture.backend.set_program_stats("Sits: 12, Shinies: 1");
     json status = call_ok(client, "program_status");
@@ -312,8 +319,35 @@ void test_program_status(Logger& logger, ThreadPool& thread_pool){
 }
 
 
-//  The production backend without a main window (as in these tests): opening
-//  is refused clearly, and no program is open.
+//  A program as the program tracker sees it.
+class TrackedTestProgram : public TrackableProgram{
+public:
+    TrackedTestProgram(std::string identifier, ProgramState state)
+        : m_identifier(std::move(identifier))
+        , m_state(state)
+        , m_id(ProgramTracker::instance().add_program(*this))
+    {}
+    ~TrackedTestProgram(){
+        ProgramTracker::instance().remove_program(m_id);
+    }
+    virtual const std::string& identifier() const override{ return m_identifier; }
+    virtual WallClock last_state_change() const override{ return m_created; }
+    virtual ProgramState current_state() const override{ return m_state; }
+    virtual std::string current_stats() const override{ return "Sits: 7"; }
+    virtual void async_start() override{}
+    virtual void async_stop() override{}
+
+private:
+    const std::string m_identifier;
+    const ProgramState m_state;
+    const WallClock m_created = current_time();
+    const uint64_t m_id;
+};
+
+
+//  The production backend, through the program tracker, without a main window
+//  (as in these tests): opening is refused clearly, and program_status shows
+//  the newest tracked program. Uses the tracker singleton, so it is one test.
 void test_open_program_production_backend(Logger& logger, ThreadPool& thread_pool){
     CapturingLogger log(logger);
     ProgramBackend backend;
@@ -324,6 +358,18 @@ void test_open_program_production_backend(Logger& logger, ThreadPool& thread_poo
     client.initialize();
     call_fails(client, "open_program", {{"identifier", BENCH_SIT}}, "the program list isn't shown");
     call_fails(client, "open_program", {{"identifier", "NoSuchGame:NoSuchProgram"}}, "unknown program identifier");
+    call_fails(client, "program_status", json::object(), "no program is open");
+
+    {
+        TrackedTestProgram open(BENCH_SIT, ProgramState::RUNNING);
+        check_status(call_ok(client, "program_status"), BENCH_SIT, "running", "Sits: 7");
+        {
+            //  A panel replacing it: the new program is tracked first.
+            TrackedTestProgram opening(BOX_SORTER, ProgramState::STOPPED);
+            check_status(call_ok(client, "program_status"), BOX_SORTER, "stopped", "Sits: 7");
+        }
+        check_status(call_ok(client, "program_status"), BENCH_SIT, "running", "Sits: 7");
+    }
     call_fails(client, "program_status", json::object(), "no program is open");
 }
 

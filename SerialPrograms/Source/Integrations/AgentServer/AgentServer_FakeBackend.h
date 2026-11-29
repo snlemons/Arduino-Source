@@ -19,7 +19,6 @@
 #include <thread>
 #include <vector>
 #include "Common/Cpp/Concurrency/Mutex.h"
-#include "Integrations/ProgramTracker.h"
 #include "AgentServer_Backend.h"
 
 namespace PokemonAutomation{
@@ -51,13 +50,16 @@ public:
         return m_programs;
     }
 
-    //  Like the program tracker: refused while the open program isn't
-    //  stopped; a newly opened program starts out stopped.
+    //  Like the program tracker: refused while the open program is running
+    //  or stopping; a newly opened program starts out stopped.
     virtual void open_program(const std::string& identifier) override{
         open_program_calls++;
         std::lock_guard<Mutex> lg(m_lock);
-        if (m_open && m_open->state != ProgramState::STOPPED){
-            throw AgentToolError(ProgramTracker::program_busy_error(m_open->identifier, m_open->state));
+        if (m_open){
+            std::string error = program_busy_error(m_open->identifier, m_open->state);
+            if (!error.empty()){
+                throw AgentToolError(error);
+            }
         }
         if (m_open && m_open->identifier == identifier){
             return;

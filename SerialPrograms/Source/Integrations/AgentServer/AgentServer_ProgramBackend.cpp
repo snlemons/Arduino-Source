@@ -78,9 +78,12 @@ void ProgramBackend::open_program(const std::string& identifier){
 }
 
 std::optional<AgentProgramStatus> ProgramBackend::program_status() const{
-    //  The main window has one panel open. While it replaces it, the new
-    //  program is tracked before the old one goes, so the newest is the one
-    //  that is (or is about to be) open.
+    //  The main window has one panel open, so normally one program is
+    //  tracked. While a panel replaces another, both are: the new panel's
+    //  program is made, and so tracked, before the old panel is closed
+    //  (PanelListWidget::handle_panel_clicked(), then MainWindow::load_panel()).
+    //  The tracker's ids only rise, so the highest id, the last entry, is the
+    //  program that is open or about to be.
     std::map<uint64_t, ProgramTrackingState> programs = ProgramTracker::instance().all_programs();
     if (programs.empty()){
         return std::nullopt;

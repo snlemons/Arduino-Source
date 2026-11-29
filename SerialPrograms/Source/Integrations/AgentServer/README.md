@@ -49,7 +49,7 @@ The tools, their argument schemas and the instructions sent to agents are define
 |---|---|
 | `list_programs` | Every program in the program lists (settings panels are left out). Returns `{"programs": [...], "count": N}`; each program has `identifier` (how other tools name it), `display_name`, `category` (the descriptor's category, e.g. "Pokémon LZA") and `section` (the heading it is listed under, e.g. "Shiny Hunting"; may be empty). |
 | `open_program` | `{"identifier": "..."}`. Opens that program exactly as if you had picked it from the program list (its list is shown, it is selected, and its panel loads with its saved settings), on the GUI thread. Opening the program that is already open keeps it as it is. Refused, leaving the open panel as it is, for an identifier `list_programs` doesn't list, while the open program is running or stopping, and while a dialog box or menu is open. Returns the program's status, as `program_status` does. |
-| `program_status` | The open program: `identifier`, `state` (`stopped`, `running`, `stopping` or `not_ready`), `stats` (the stats text its panel shows) and `last_state_change` (UTC, e.g. `2026-11-29T10:15:00Z`). An error if no program is open (e.g. the Settings panel is shown). |
+| `program_status` | The open program: `identifier`, `state` (`stopped`, `running`, `stopping` or `not_ready`), `stats` (the stats text its panel shows) and `last_state_change` (UTC, e.g. `2026-11-29T10:15:00.123Z`). An error if no program is open (e.g. the Settings panel is shown). |
 
 ## Code
 
@@ -84,15 +84,22 @@ The production backend reads the program lists (`AllPanelLists.h`) directly for
 the programs that are open. Everything else goes through the program tracker, as
 the Discord integration does:
 
-- `program_status` reads the open program from the tracker.
+- `program_status` reads the open program from the tracker: the newest tracked
+  program (see `ProgramBackend::program_status()` for why).
 - `open_program` calls `ProgramTracker::open_program()`, which runs on the HTTP
   handler's thread-pool thread. It posts the request to the GUI thread through
   the program list the main window registers with the tracker
   (`TrackableProgramList`), and waits for the result, at most 30 s. On the GUI
   thread, the main window opens the program through its program list
   (`ProgramSelect::open_program()`), the same way a click does. The wait ends
-  early if the main window closes. While a program is not stopped, the request
-  is refused both before it is posted and again on the GUI thread.
+  early if the main window closes. While a program is running or stopping, the
+  request is refused both before it is posted and again on the GUI thread.
+- The GUI thread opens the program only from the app's main event loop. Inside
+  a nested one (a dialog box, a menu, a native file dialog, `processEvents()`),
+  the code that opened it may be using the panel that would be replaced, so
+  the request is refused. `Common/Qt/EventDepthApplication.h` (the app's
+  `QApplication`) counts nested event handling, which also catches native
+  dialogs that run no `QEventLoop`.
 
 Adding a tool: add it to `AgentTools.json`, add what it needs to `AgentBackend` (and
 both backends), add it to the table in `AgentServer_Tools.cpp`, and add tests.

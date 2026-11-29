@@ -41,9 +41,9 @@ McpToolResult tool_list_programs(AgentBackend& backend, const json&){
 }
 
 
-//  e.g. "2026-11-29T10:15:00Z"
+//  e.g. "2026-11-29T10:15:00.123Z"
 std::string utc_time_string(WallClock time){
-    return std::format("{:%Y-%m-%dT%H:%M:%SZ}", std::chrono::floor<std::chrono::seconds>(time));
+    return std::format("{:%Y-%m-%dT%H:%M:%SZ}", std::chrono::floor<std::chrono::milliseconds>(time));
 }
 
 AgentProgramStatus open_program_status(const AgentBackend& backend){

@@ -78,7 +78,8 @@ public:
     //  program list, with its saved settings. Opening the program that is
     //  already open keeps it as it is. "identifier" is one of list_programs().
     //  Throws AgentToolError, and leaves the open panel as it is, while the
-    //  open program isn't stopped or if the panel can't be opened.
+    //  open program is running or stopping (program_busy_error()) or if the
+    //  panel can't be opened.
     virtual void open_program(const std::string& identifier) = 0;
 
     //  The open program, or nothing if no program is open.
