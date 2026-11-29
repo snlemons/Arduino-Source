@@ -621,12 +621,21 @@ void test_missing_host(Logger& logger, ThreadPool& thread_pool){
 
 //  A session with no requests for longer than the idle timeout ends: the agent
 //  is no longer shown as connected, and the session ID is no longer accepted.
+//  Idle times are measured with a clock the test advances, so a request that
+//  waits in the server's queue under load can't end the session early.
 void test_idle_session_expiry(Logger& logger, ThreadPool& thread_pool){
-    //  Long enough that a request under load (the tests run in parallel)
-    //  comes well within it, short enough not to slow the suite.
-    const std::chrono::milliseconds idle_timeout(2000);
+    const std::chrono::minutes idle_timeout(10);
+    //  Read on the server's threads, advanced by the test.
+    std::atomic<std::chrono::steady_clock::rep> clock_ticks{0};
+    auto advance_clock = [&](std::chrono::steady_clock::duration duration){
+        clock_ticks += duration.count();
+    };
+
     AgentServiceConfig config = AgentServiceFixture::default_config();
     config.mcp.session_idle_timeout = idle_timeout;
+    config.mcp.session_clock = [&]{
+        return std::chrono::steady_clock::time_point(std::chrono::steady_clock::duration(clock_ticks.load()));
+    };
     AgentServiceFixture fixture(logger, thread_pool, config);
 
     McpTestClient client = fixture.make_client();
@@ -634,17 +643,16 @@ void test_idle_session_expiry(Logger& logger, ThreadPool& thread_pool){
     AgentServiceStatus status = fixture.service.status();
     test_check(status.agent_connected && !status.agent_last_seen.empty(), "The status doesn't show the agent and when it was seen.");
 
-    //  Requests keep the session alive: together they span two timeouts,
-    //  so the session would have ended without them, while each gap is
-    //  a third of the timeout, which leaves room for slow requests.
-    for (int c = 0; c < 6; c++){
-        std::this_thread::sleep_for(idle_timeout / 3);
+    //  Requests keep the session alive: together they span several
+    //  timeouts, so the session would have ended without them.
+    for (int c = 0; c < 8; c++){
+        advance_clock(idle_timeout * 2 / 3);
+        fixture.service.expire_idle_sessions();
+        test_check(fixture.service.status().agent_connected, "An active session ended.");
         client.call_tool("list_programs");
     }
-    fixture.service.expire_idle_sessions();
-    test_check(fixture.service.status().agent_connected, "An active session ended.");
 
-    std::this_thread::sleep_for(idle_timeout + std::chrono::milliseconds(500));
+    advance_clock(idle_timeout + std::chrono::seconds(1));
     fixture.service.expire_idle_sessions();
     status = fixture.service.status();
     test_check(!status.agent_connected, "An idle session is still shown as connected.");
@@ -657,6 +665,7 @@ void test_idle_session_expiry(Logger& logger, ThreadPool& thread_pool){
     McpTestClient again = fixture.make_client();
     again.initialize("idle-test");
     test_check(fixture.service.status().agent_connected, "A new session after expiry isn't shown.");
+    again.call_tool("list_programs");
 }
 
 
