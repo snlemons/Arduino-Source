@@ -32,6 +32,7 @@
 #include "Controllers/ControllerSettings.h"
 //#include "CommonFramework/Environment/Environment.h"
 #include "Integrations/DiscordSettingsOption.h"
+#include "Integrations/AgentServiceSettings.h"
 #include "CommonFramework/Options/DeviceDropdownAliases.h"
 #include "GlobalSettingsPanel.h"
 
@@ -150,6 +151,7 @@ GlobalSettings::GlobalSettings()
         true
     )
     , DISCORD(CONSTRUCT_TOKEN)
+    , AGENT_SERVICE(CONSTRUCT_TOKEN)
     , m_advanced_options(
         "<font size=4><b>Advanced Options:</b> You should not need to touch anything below here.</font>"
     )
@@ -220,6 +222,8 @@ GlobalSettings::GlobalSettings()
 #endif
     PA_ADD_OPTION(ALL_STATS);
     PA_ADD_OPTION(DISCORD);
+
+    PA_ADD_OPTION(AGENT_SERVICE);
 
     PA_ADD_STATIC(m_advanced_options);
     add_option(PokemonAutomation::LOG_EVERYTHING(), "LOG_EVERYTHING");

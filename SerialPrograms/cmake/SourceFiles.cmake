@@ -978,6 +978,31 @@ file(GLOB LIBRARY_SOURCES
     Source/Controllers/PABotBase2/SerialPABotBase_StatusThread.h
     Source/Controllers/SerialPort/SerialPortPollerQt.cpp
     Source/Controllers/SerialPort/SerialPortPollerQt.h
+    Source/Integrations/AgentServer/AgentServer_Backend.h
+    Source/Integrations/AgentServer/AgentServer_Defaults.h
+    Source/Integrations/AgentServer/AgentServer_FakeBackend.h
+    Source/Integrations/AgentServer/AgentServer_McpServer.cpp
+    Source/Integrations/AgentServer/AgentServer_McpServer.h
+    Source/Integrations/AgentServer/AgentServer_ProgramBackend.cpp
+    Source/Integrations/AgentServer/AgentServer_ProgramBackend.h
+    Source/Integrations/AgentServer/AgentServer_RandomHex.cpp
+    Source/Integrations/AgentServer/AgentServer_RandomHex.h
+    Source/Integrations/AgentServer/AgentServer_Service.cpp
+    Source/Integrations/AgentServer/AgentServer_Service.h
+    Source/Integrations/AgentServer/AgentServer_TestHarness.cpp
+    Source/Integrations/AgentServer/AgentServer_TestHarness.h
+    Source/Integrations/AgentServer/AgentServer_Tests.cpp
+    Source/Integrations/AgentServer/AgentServer_Tests.h
+    Source/Integrations/AgentServer/AgentServer_ToolDefinitions.cpp
+    Source/Integrations/AgentServer/AgentServer_ToolDefinitions.h
+    Source/Integrations/AgentServer/AgentServer_Tools.cpp
+    Source/Integrations/AgentServer/AgentServer_Tools.h
+    Source/Integrations/AgentServiceManager.cpp
+    Source/Integrations/AgentServiceManager.h
+    Source/Integrations/AgentServiceSettings.cpp
+    Source/Integrations/AgentServiceSettings.h
+    Source/Integrations/AgentServiceStatusText.cpp
+    Source/Integrations/AgentServiceStatusText.h
     Source/Integrations/DiscordIntegrationSettings.cpp
     Source/Integrations/DiscordIntegrationSettings.h
     Source/Integrations/DiscordIntegrationTable.cpp

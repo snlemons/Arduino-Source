@@ -35,7 +35,8 @@ public:
 
     PanelListWidget* make_QWidget(QWidget& parent, PanelHolder& holder) const;
 
-protected:
+    //  The list's entries: programs, and headings (entries without a descriptor).
+    //  Makes new descriptors on every call.
     virtual std::vector<PanelEntry> make_panels() const = 0;
 
 protected:

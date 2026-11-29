@@ -1,0 +1,451 @@
+/*  Agent Server: Tests
+ *
+ *  From: https://github.com/PokemonAutomation/
+ *
+ *  Each test starts the agent service with the fake backend and talks to it
+ *  through McpTestClient, as an agent would (AgentServer_TestHarness.h).
+ *
+ */
+
+#include <algorithm>
+#include <chrono>
+#include <set>
+#include <thread>
+#include "Common/Cpp/TestRunners/UnitTestDatabase.h"
+#include "AgentServer_ProgramBackend.h"
+#include "AgentServer_TestHarness.h"
+#include "AgentServer_Tests.h"
+
+namespace PokemonAutomation{
+namespace AgentServer{
+
+using nlohmann::json;
+
+
+
+namespace{
+
+
+json initialize_message(){
+    return {
+        {"jsonrpc", "2.0"},
+        {"id", 1},
+        {"method", "initialize"},
+        {"params", {
+            {"protocolVersion", "2025-06-18"},
+            {"capabilities", json::object()},
+            {"clientInfo", {{"name", "agent-server-test"}, {"version", "1.0"}}},
+        }},
+    };
+}
+
+std::string result_text(const json& result){
+    if (result["content"].empty() || !result["content"][0].contains("text")){
+        return "";
+    }
+    return result["content"][0]["text"].get<std::string>();
+}
+
+
+
+//  Every "app" tool in AgentTools.json is implemented, and nothing else is.
+void test_tool_definitions_match_implementations(Logger&, ThreadPool&){
+    std::vector<std::string> defined;
+    for (const AgentToolDefinition& tool : app_tool_definitions().tools()){
+        defined.emplace_back(tool.name);
+        test_check(!tool.description.empty(), tool.name + " has no description.");
+        test_check(
+            tool.input_schema.is_object() && tool.input_schema.value("type", "") == "object",
+            tool.name + "'s inputSchema must be an object schema."
+        );
+    }
+    std::sort(defined.begin(), defined.end());
+    std::vector<std::string> implemented = AgentTools::implemented_tools();
+    test_check(
+        defined == implemented,
+        "AgentTools.json defines " + json(defined).dump() + " but AgentServer_Tools.cpp implements " + json(implemented).dump()
+    );
+    test_check(!app_tool_definitions().instructions().empty(), "AgentTools.json has no instructions.");
+}
+
+
+//  initialize, notifications/initialized, tools/list, ping, DELETE.
+void test_handshake_and_tool_list(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+
+    test_check(!fixture.service.status().agent_connected, "An agent is reported before any connected.");
+
+    json init = client.initialize("handshake-test");
+    test_check(init["protocolVersion"] == "2025-06-18", "The requested protocol version was not accepted: " + init.dump());
+    test_check(init["serverInfo"]["name"] == "pokemon-automation", "Wrong server name: " + init.dump());
+    test_check(init["capabilities"].contains("tools"), "The tools capability is missing: " + init.dump());
+    test_check(
+        init["instructions"].is_string() && init["instructions"].get<std::string>().find("list_programs") != std::string::npos,
+        "The instructions don't mention list_programs."
+    );
+
+    AgentServiceStatus status = fixture.service.status();
+    test_check(status.agent_connected, "The status doesn't show the connected agent.");
+    test_check(status.agent_name.find("handshake-test") != std::string::npos, "The status has the wrong agent name: " + status.agent_name);
+
+    json tools = client.list_tools();
+    auto list_programs = std::find_if(tools.begin(), tools.end(), [](const json& tool){
+        return tool.value("name", "") == "list_programs";
+    });
+    test_check(list_programs != tools.end(), "tools/list has no list_programs: " + tools.dump());
+    test_check(!(*list_programs)["description"].get<std::string>().empty(), "list_programs has no description.");
+    test_check((*list_programs)["inputSchema"]["type"] == "object", "list_programs has no object inputSchema.");
+
+    HttpReply ping = client.post({{"jsonrpc", "2.0"}, {"id", 50}, {"method", "ping"}});
+    test_check(ping.status == 200 && ping.json_body()["result"] == json::object(), "ping failed: " + ping.body);
+
+    HttpReply unknown = client.post({{"jsonrpc", "2.0"}, {"id", 51}, {"method", "no/such/method"}});
+    test_check(
+        unknown.status == 200 && unknown.json_body()["error"]["code"] == -32601,
+        "An unknown method should get \"method not found\": " + unknown.body
+    );
+
+    std::string session = client.session_id();
+    client.end_session();
+    test_check(!fixture.service.status().agent_connected, "The agent is still shown as connected after DELETE.");
+
+    McpTestClient stale = fixture.make_client();
+    stale.headers["mcp-session-id"] = session;
+    HttpReply reply = stale.post({{"jsonrpc", "2.0"}, {"id", 52}, {"method", "tools/list"}});
+    test_check(reply.status == 404, "An ended session should get 404, got " + std::to_string(reply.status));
+}
+
+
+//  list_programs returns the backend's programs; calls are logged and shown.
+void test_list_programs(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+
+    json result = client.call_tool("list_programs");
+    test_check(!result["isError"].get<bool>(), "list_programs failed: " + result.dump());
+    test_check(fixture.backend.list_programs_calls == 1, "The backend was not asked exactly once.");
+
+    const json& structured = result["structuredContent"];
+    std::vector<AgentProgramInfo> expected = fixture.backend.list_programs();  //  call #2
+    test_check(structured["count"] == expected.size(), "Wrong count: " + structured.dump());
+    test_check(structured["programs"].size() == expected.size(), "Wrong number of programs: " + structured.dump());
+    for (size_t c = 0; c < expected.size(); c++){
+        const json& program = structured["programs"][c];
+        test_check(
+            program["identifier"] == expected[c].identifier &&
+            program["display_name"] == expected[c].display_name &&
+            program["category"] == expected[c].category &&
+            program["section"] == expected[c].section,
+            "Program " + std::to_string(c) + " doesn't match the backend: " + program.dump()
+        );
+    }
+    test_check(json::parse(result_text(result)) == structured, "The text content doesn't match structuredContent.");
+
+    test_check(fixture.logger.contains("[AgentServer] Tool call: list_programs {}"), "The tool call was not logged.");
+    AgentServiceStatus status = fixture.service.status();
+    test_check(status.last_action == "list_programs" && !status.last_action_failed, "The status doesn't show the last action.");
+    test_check(!status.last_action_time.empty() && status.tool_calls == 1, "The status has no time or count of the last action.");
+
+    //  Invalid arguments are rejected before the backend is asked, and still logged.
+    json bad = client.call_tool("list_programs", {{"verbose", true}});
+    test_check(bad["isError"].get<bool>(), "Unknown arguments were accepted: " + bad.dump());
+    test_check(result_text(bad).find("unknown argument") != std::string::npos, "Unclear error: " + result_text(bad));
+    test_check(fixture.backend.list_programs_calls == 2, "The backend was asked despite invalid arguments.");
+    test_check(fixture.logger.contains("[AgentServer] Tool call: list_programs {\"verbose\":true}"), "The rejected call was not logged.");
+    test_check(fixture.service.status().last_action_failed, "The status doesn't show that the last action failed.");
+
+    //  An unknown tool is a JSON-RPC error.
+    HttpReply unknown = client.post({
+        {"jsonrpc", "2.0"}, {"id", 60}, {"method", "tools/call"},
+        {"params", {{"name", "no_such_tool"}, {"arguments", json::object()}}},
+    });
+    test_check(
+        unknown.status == 200 && unknown.json_body()["error"]["code"] == -32602,
+        "An unknown tool should get \"invalid params\": " + unknown.body
+    );
+}
+
+
+//  The production backend through MCP: the app's real program lists.
+void test_list_programs_production_backend(Logger& logger, ThreadPool& thread_pool){
+    CapturingLogger log(logger);
+    ProgramBackend backend;
+    AgentService service(log, thread_pool, backend);
+    start_on_free_port(service, AgentServiceFixture::default_config());
+
+    McpTestClient client(thread_pool, service.status().port, TEST_ACCESS_TOKEN);
+    client.initialize();
+    json result = client.call_tool("list_programs");
+    test_check(!result["isError"].get<bool>(), "list_programs failed: " + result.dump());
+
+    const json& programs = result["structuredContent"]["programs"];
+    test_check(programs.size() > 50, "Too few programs: " + std::to_string(programs.size()));
+    std::set<std::string> identifiers;
+    bool found_bench_sit = false;
+    for (const json& program : programs){
+        std::string identifier = program["identifier"].get<std::string>();
+        test_check(!identifier.empty() && !program["display_name"].get<std::string>().empty(), "A program has no identifier or name: " + program.dump());
+        test_check(identifiers.insert(identifier).second, "Duplicate identifier: " + identifier);
+        test_check(!identifier.ends_with(":GlobalSettings"), "A settings panel is listed: " + identifier);
+        if (identifier == "PokemonLZA:ShinyHunt-BenchSit"){
+            found_bench_sit = true;
+            test_check(program["display_name"] == "Bench Sit" && program["section"] == "Shiny Hunting", "Bench Sit is listed wrong: " + program.dump());
+        }
+    }
+    test_check(found_bench_sit, "Bench Sit is not listed.");
+}
+
+
+//  Requests without the right bearer token are rejected; the token is never logged.
+void test_bearer_token(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+
+    const std::vector<std::string> bad_authorizations{
+        "",                                     //  no header
+        "Bearer wrong-token",
+        "Bearer " + TEST_ACCESS_TOKEN + "x",
+        TEST_ACCESS_TOKEN,                      //  no "Bearer"
+        "Basic " + TEST_ACCESS_TOKEN,
+    };
+    for (const std::string& authorization : bad_authorizations){
+        McpTestClient client = fixture.make_client();
+        client.headers["authorization"] = authorization;
+        HttpReply reply = client.post(initialize_message());
+        test_check(reply.status == 401, "Authorization \"" + authorization + "\" got HTTP " + std::to_string(reply.status) + ", not 401.");
+    }
+    test_check(!fixture.service.status().agent_connected, "A rejected request started a session.");
+
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    client.call_tool("list_programs");
+    test_check(fixture.backend.list_programs_calls == 1, "The backend was asked the wrong number of times.");
+
+    for (const std::string& line : fixture.logger.lines()){
+        test_check(line.find(TEST_ACCESS_TOKEN) == std::string::npos, "The access token was logged: " + line);
+    }
+}
+
+
+//  The Host header must name this machine or an allowed host (DNS rebinding).
+void test_host_check(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceConfig config = AgentServiceFixture::default_config();
+    config.mcp.allowed_hosts = {"host.docker.internal"};
+    AgentServiceFixture fixture(logger, thread_pool, config);
+    std::string port = std::to_string(fixture.port());
+
+    for (const std::string& host : {
+        std::string("evil.example"),
+        "evil.example:" + port,
+        std::string("other.internal"),
+        "127.0.0.1.evil.example:" + port,
+        std::string("host.docker.internal.evil.example"),
+    }){
+        McpTestClient client = fixture.make_client();
+        client.headers["host"] = host;
+        HttpReply reply = client.post(initialize_message());
+        test_check(reply.status == 403, "Host \"" + host + "\" got HTTP " + std::to_string(reply.status) + ", not 403.");
+    }
+
+    for (const std::string& host : {
+        "host.docker.internal:" + port,
+        std::string("HOST.Docker.Internal"),
+        "localhost:" + port,
+        "[::1]:" + port,
+    }){
+        McpTestClient client = fixture.make_client();
+        client.headers["host"] = host;
+        client.initialize();
+        client.call_tool("list_programs");
+    }
+
+    //  Without the allow-list entry, the alias is refused.
+    AgentServiceFixture plain(logger, thread_pool);
+    McpTestClient client = plain.make_client();
+    client.headers["host"] = "host.docker.internal:" + std::to_string(plain.port());
+    HttpReply reply = client.post(initialize_message());
+    test_check(reply.status == 403, "A host that is not allowed got HTTP " + std::to_string(reply.status) + ", not 403.");
+}
+
+
+//  Requests from web pages (Origin header) are rejected unless from this machine.
+void test_origin_check(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+
+    for (const char* origin : {"http://evil.example", "https://evil.example:443", "null", "http://localhost.evil.example"}){
+        McpTestClient client = fixture.make_client();
+        client.headers["origin"] = origin;
+        HttpReply reply = client.post(initialize_message());
+        test_check(reply.status == 403, std::string("Origin \"") + origin + "\" got HTTP " + std::to_string(reply.status) + ", not 403.");
+    }
+    test_check(fixture.backend.list_programs_calls == 0, "A rejected request reached the backend.");
+
+    for (const char* origin : {"http://localhost:6274", "http://127.0.0.1"}){
+        McpTestClient client = fixture.make_client();
+        client.headers["origin"] = origin;
+        client.initialize();
+    }
+}
+
+
+//  A second connection is served while another one is open and busy, as MCP
+//  clients that keep a connection open (or open a GET stream) need.
+void test_concurrent_connections(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+
+    TestConnection idle(thread_pool);
+    idle.connect(fixture.port());
+    //  Headers promise a body that never comes, so this connection stays open.
+    idle.send_all(
+        "POST /mcp HTTP/1.1\r\n"
+        "Host: 127.0.0.1\r\n"
+        "Content-Length: 100\r\n"
+        "\r\n"
+        "{"
+    );
+
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    json result = client.call_tool("list_programs");
+    test_check(!result["isError"].get<bool>(), "list_programs failed next to an open connection.");
+}
+
+
+//  Start, restart with new settings, stop; bad settings are refused.
+void test_service_lifecycle(Logger& logger, ThreadPool& thread_pool){
+    CapturingLogger log(logger);
+    FakeAgentBackend backend;
+    AgentService service(log, thread_pool, backend);
+
+    AgentServiceStatus status = service.status();
+    test_check(!status.listening && status.error.empty(), "A new service should be off.");
+
+    AgentServiceConfig config = AgentServiceFixture::default_config();
+    config.mcp.access_token = "";
+    test_check(!service.start(config).empty(), "A start without a token was accepted.");
+    status = service.status();
+    test_check(!status.listening && !status.error.empty(), "The status doesn't show why it didn't start.");
+
+    config = AgentServiceFixture::default_config();
+    config.bind_address = "not-an-address";
+    test_check(!service.start(config).empty(), "An invalid bind address was accepted.");
+    test_check(!service.status().listening, "The service listens after a failed start.");
+
+    config = AgentServiceFixture::default_config();
+    start_on_free_port(service, config);
+    status = service.status();
+    test_check(status.listening && status.port != 0 && status.error.empty(), "The status doesn't show the service listening.");
+    McpTestClient first(thread_pool, status.port, TEST_ACCESS_TOKEN);
+    first.initialize();
+
+    //  Restart with a new token: the old one stops working.
+    const std::string new_token = "agent-server-test-second-token";
+    config.mcp.access_token = new_token;
+    start_on_free_port(service, config);
+    uint16_t port = service.status().port;
+    McpTestClient old_token(thread_pool, port, TEST_ACCESS_TOKEN);
+    test_check(old_token.post(initialize_message()).status == 401, "The old token still works after a restart.");
+    McpTestClient new_client(thread_pool, port, new_token);
+    new_client.initialize();
+    test_check(service.status().agent_connected, "The restarted service doesn't show the agent.");
+
+    service.stop();
+    status = service.status();
+    test_check(!status.listening && !status.agent_connected && status.error.empty(), "The status doesn't show the service off.");
+    bool refused = false;
+    try{
+        McpTestClient after_stop(thread_pool, port, new_token);
+        after_stop.post(initialize_message());
+    }catch (const std::exception&){
+        refused = true;
+    }
+    test_check(refused, "The service still answers after stop().");
+}
+
+
+//  A request without a Host header, or with an empty one, is refused.
+void test_missing_host(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+
+    McpTestClient client = fixture.make_client();
+    client.headers["host"] = "";        //  leaves the header out
+    HttpReply reply = client.post(initialize_message());
+    test_check(reply.status == 400, "A request without Host got HTTP " + std::to_string(reply.status) + ", not 400.");
+
+    std::string body = initialize_message().dump();
+    TestConnection connection(thread_pool);
+    connection.connect(fixture.port());
+    connection.send_all(
+        "POST /mcp HTTP/1.1\r\n"
+        "Host:\r\n"
+        "Authorization: Bearer " + TEST_ACCESS_TOKEN + "\r\n"
+        "Content-Type: application/json\r\n"
+        "Connection: close\r\n"
+        "Content-Length: " + std::to_string(body.size()) + "\r\n"
+        "\r\n" + body
+    );
+    std::string raw = connection.receive_until_closed();
+    test_check(raw.starts_with("HTTP/1.1 400"), "A request with an empty Host got: " + raw.substr(0, raw.find("\r\n")));
+    test_check(!fixture.service.status().agent_connected, "A refused request started a session.");
+}
+
+
+//  A session with no requests for longer than the idle timeout ends: the agent
+//  is no longer shown as connected, and the session ID is no longer accepted.
+void test_idle_session_expiry(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceConfig config = AgentServiceFixture::default_config();
+    config.mcp.session_idle_timeout = std::chrono::milliseconds(500);
+    AgentServiceFixture fixture(logger, thread_pool, config);
+
+    McpTestClient client = fixture.make_client();
+    client.initialize("idle-test");
+    AgentServiceStatus status = fixture.service.status();
+    test_check(status.agent_connected && !status.agent_last_seen.empty(), "The status doesn't show the agent and when it was seen.");
+
+    //  Requests keep the session alive.
+    for (int c = 0; c < 4; c++){
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        client.call_tool("list_programs");
+    }
+    fixture.service.expire_idle_sessions();
+    test_check(fixture.service.status().agent_connected, "An active session ended.");
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+    fixture.service.expire_idle_sessions();
+    status = fixture.service.status();
+    test_check(!status.agent_connected, "An idle session is still shown as connected.");
+    test_check(!status.agent_last_seen.empty(), "The status lost when the agent was last seen.");
+
+    HttpReply reply = client.post({{"jsonrpc", "2.0"}, {"id", 70}, {"method", "tools/list"}});
+    test_check(reply.status == 404, "An expired session should get 404, got " + std::to_string(reply.status));
+
+    //  The agent can start a new session.
+    McpTestClient again = fixture.make_client();
+    again.initialize("idle-test");
+    test_check(fixture.service.status().agent_connected, "A new session after expiry isn't shown.");
+}
+
+
+}
+
+
+
+void add_tests_AgentServer(UnitTestDatabase& database, ThreadPool& thread_pool){
+    database.add<AgentServerTest>("AgentServer - Tool definitions match the implementations", thread_pool, test_tool_definitions_match_implementations);
+    database.add<AgentServerTest>("AgentServer - MCP handshake and tool list", thread_pool, test_handshake_and_tool_list);
+    database.add<AgentServerTest>("AgentServer - list_programs", thread_pool, test_list_programs);
+    database.add<AgentServerTest>("AgentServer - list_programs with the app's program lists", thread_pool, test_list_programs_production_backend);
+    database.add<AgentServerTest>("AgentServer - Bearer token required", thread_pool, test_bearer_token);
+    database.add<AgentServerTest>("AgentServer - Host check and allow-list", thread_pool, test_host_check);
+    database.add<AgentServerTest>("AgentServer - Origin check", thread_pool, test_origin_check);
+    database.add<AgentServerTest>("AgentServer - Concurrent connections", thread_pool, test_concurrent_connections);
+    database.add<AgentServerTest>("AgentServer - Service start, restart and stop", thread_pool, test_service_lifecycle);
+    database.add<AgentServerTest>("AgentServer - Missing or empty Host header", thread_pool, test_missing_host);
+    database.add<AgentServerTest>("AgentServer - Idle sessions expire", thread_pool, test_idle_session_expiry);
+}
+
+
+
+}
+}

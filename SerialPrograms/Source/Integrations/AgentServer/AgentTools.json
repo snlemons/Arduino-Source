@@ -1,0 +1,30 @@
+{
+    "_comment": [
+        "The MCP interface for AI agents that drive SerialPrograms through its Agent API",
+        "(Global Settings -> Agent API). Format from upstream draft PR #1519:",
+        "  - 'instructions' are sent to agents in the initialize handshake.",
+        "  - 'definitions' holds schema pieces that tools reference with {\"$ref\": \"#/definitions/<name>\"}.",
+        "  - Each tool lists the hosts that implement it. The app serves the tools with host 'app'.",
+        "    'inputSchema' is the JSON Schema sent to agents in tools/list; the app validates",
+        "    arguments against it before the tool runs.",
+        "Every 'app' tool must have an implementation in AgentServer_Tools.cpp and vice versa;",
+        "the AgentServer command-line tests check this."
+    ],
+    "server_name": "pokemon-automation",
+    "instructions": [
+        "You are connected to SerialPrograms (Pokemon Automation), which runs automation programs on a real Nintendo Switch.",
+        "",
+        "- Call `list_programs` to see which programs exist. Programs are named by their `identifier`, e.g. \"PokemonLZA:ShinyHunt-BenchSit\".",
+        "- Never release, trade or delete Pokemon, and never save over anything, except as part of a program's own documented behavior.",
+        "- Every tool call is shown to the user in SerialPrograms and written to its log."
+    ],
+    "definitions": {},
+    "tools": [
+        {
+            "name": "list_programs",
+            "hosts": ["app"],
+            "description": "List every program SerialPrograms offers, as shown in its program list: identifier (use it to refer to a program), display name, category (the game or group) and section (e.g. \"Shiny Hunting\"). Settings panels are not included.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+        }
+    ]
+}

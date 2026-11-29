@@ -1,5 +1,6 @@
 
 #include <cstdlib>
+#include <chrono>
 #include <iostream>
 //#include <QTextStream>
 #include <QApplication>
@@ -30,6 +31,8 @@
 #endif
 #include "Controllers/SerialPort/SerialPortPollerQt.h"
 #include "Integrations/DiscordSettingsOption.h"
+#include "Integrations/AgentServiceManager.h"
+#include "Integrations/AgentServer/AgentServer_TestHarness.h"
 #include "Integrations/DiscordSocial/DiscordSocial.h"
 #include "Integrations/DppIntegration/DppClient.h"
 #include "Integrations/DiscordWebhook.h"
@@ -52,6 +55,10 @@
 using namespace PokemonAutomation;
 
 Q_DECLARE_METATYPE(std::string)
+
+//  For --agent-api-test-server: how long the fake backend's list_programs
+//  takes, so the official-client check's concurrent calls really overlap.
+const std::chrono::milliseconds AGENT_TEST_SERVER_LIST_PROGRAMS_DELAY(300);
 
 void set_working_directory(){
     const std::string app_dir = Filesystem::application_binary_directory().string_slash_normalized();
@@ -227,11 +234,13 @@ int run_program(int argc, char *argv[]){
     bool test_substring_missing_value = false;
     std::string log_level_name;
     bool log_level_missing_value = false;
+    bool agent_test_server = false;
     for (size_t i = 0; i < argc; i++){
         constexpr const char* force_run_tests = "--command-line-test-mode";
         constexpr const char* distort_test_images = "--augment-color-distortions";
         constexpr const char* filter_tests_substring = "--test-substring";
         constexpr const char* console_log_level = "--log-level";
+        constexpr const char* agent_api_test_server = "--agent-api-test-server";
 
         if (strcmp(argv[i], force_run_tests) == 0){
             GlobalSettings::instance().COMMAND_LINE_TEST_MODE = true;
@@ -245,6 +254,11 @@ int run_program(int argc, char *argv[]){
             }else{
                 test_substring_missing_value = true;
             }
+        }
+        if (strcmp(argv[i], agent_api_test_server) == 0){
+            //  Like the command-line tests: no GUI, quick exit.
+            GlobalSettings::instance().COMMAND_LINE_TEST_MODE = true;
+            agent_test_server = true;
         }
         if (strcmp(argv[i], console_log_level) == 0){
             if (i + 1 < argc){
@@ -275,6 +289,16 @@ int run_program(int argc, char *argv[]){
         set_command_line_log_level(*log_level);
     }
 
+    if (agent_test_server){
+        //  The agent API with a fake backend, for MCP clients outside this
+        //  process. See Integrations/AgentServer/README.md.
+        setvbuf(stdout, nullptr, _IOLBF, 8192);
+        return AgentServer::run_agent_test_server(
+            global_logger_command_line(),
+            GlobalThreadPools::unlimited_normal(),
+            AGENT_TEST_SERVER_LIST_PROGRAMS_DELAY
+        );
+    }
     if (GlobalSettings::instance().COMMAND_LINE_TEST_MODE){
         return run_command_line_tests(augment_test_color_distortions, test_substring);
     }
@@ -316,7 +340,12 @@ int run_program(int argc, char *argv[]){
     w.raise(); // bring the window to front on macOS
     set_permissions(w);
 
+    //  The agent API (Global Settings -> Agent API), if it is enabled.
+    Integration::AgentServiceManager::instance().start();
+
     int ret = application.exec();
+
+    Integration::AgentServiceManager::instance().stop();
 
     //  Write program settings back to the json file.
     std::cout << "Saving Settings..." << std::endl;

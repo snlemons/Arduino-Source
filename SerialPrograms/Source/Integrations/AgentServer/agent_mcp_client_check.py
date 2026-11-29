@@ -1,0 +1,205 @@
+"""Check the Agent API with the official MCP Python SDK.
+
+Starts SerialPrograms' agent test server (fake backend, no GUI, no devices),
+connects to it with the `mcp` package's Streamable HTTP client, and checks:
+  - initialize, tools/list and list_programs,
+  - two tool calls at once,
+  - a notification and a ping while a tool call is running,
+  - a fresh session after the first one ends.
+The fake list_programs takes 300 ms, so the concurrent calls really overlap.
+
+Usage (needs `pip install mcp`; nothing else):
+    python agent_mcp_client_check.py --exe <build>/SerialPrograms.exe
+or, against a test server that is already running:
+    python agent_mcp_client_check.py --url http://127.0.0.1:<port>/mcp --token <token>
+
+Exits 0 if every check passes, 1 otherwise.
+"""
+
+import argparse
+import asyncio
+import os
+import queue
+import subprocess
+import sys
+import threading
+import time
+
+from mcp import ClientSession
+from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
+import mcp.types as types
+
+
+READY_PREFIX = "AGENT_TEST_SERVER_READY"
+READY_TIMEOUT_S = 120
+
+
+class CheckFailed(Exception):
+    pass
+
+
+def check(condition, message):
+    if not condition:
+        raise CheckFailed(message)
+
+
+def start_test_server(exe):
+    """Start `exe --agent-api-test-server`; return (process, url, token, output lines)."""
+    process = subprocess.Popen(
+        [exe, "--agent-api-test-server"],
+        cwd=os.path.dirname(os.path.abspath(exe)),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    lines = queue.Queue()
+
+    def pump():
+        for line in process.stdout:
+            lines.put(line.rstrip("\n"))
+        lines.put(None)
+
+    threading.Thread(target=pump, daemon=True).start()
+
+    output = []
+    deadline = time.monotonic() + READY_TIMEOUT_S
+    while time.monotonic() < deadline:
+        try:
+            line = lines.get(timeout=1)
+        except queue.Empty:
+            continue
+        if line is None:
+            raise CheckFailed("The test server exited before it was ready:\n" + "\n".join(output))
+        output.append(line)
+        if line.startswith(READY_PREFIX):
+            fields = dict(item.split("=", 1) for item in line.split()[1:])
+            url = "http://127.0.0.1:" + fields["port"] + "/mcp"
+            return process, url, fields["token"], output, lines
+    process.kill()
+    raise CheckFailed("The test server did not become ready:\n" + "\n".join(output))
+
+
+def stop_test_server(process):
+    try:
+        process.stdin.write("quit\n")
+        process.stdin.flush()
+        process.stdin.close()
+    except OSError:
+        pass
+    try:
+        process.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+async def check_list_programs(session, label):
+    result = await session.call_tool("list_programs", {})
+    check(isinstance(result, types.CallToolResult), label + ": not a tool result: " + repr(result))
+    check(not result.is_error, label + ": list_programs failed: " + repr(result.content))
+    structured = result.structured_content
+    check(structured is not None, label + ": no structuredContent")
+    programs = structured["programs"]
+    check(structured["count"] == len(programs) and len(programs) > 0, label + ": bad program list: " + repr(structured))
+    for program in programs:
+        for key in ("identifier", "display_name", "category", "section"):
+            check(key in program, label + ": a program has no " + key + ": " + repr(program))
+    return programs
+
+
+async def run_checks(url, token):
+    http_client = create_mcp_http_client(headers={"Authorization": "Bearer " + token})
+    async with http_client:
+        async with streamable_http_client(url, http_client=http_client) as (read_stream, write_stream):
+            async with ClientSession(read_stream, write_stream) as session:
+                init = await session.initialize()
+                check(init.server_info.name == "pokemon-automation", "wrong server name: " + repr(init.server_info))
+                print("ok   initialize: protocol " + str(init.protocol_version))
+
+                tools = await session.list_tools()
+                names = [tool.name for tool in tools.tools]
+                check("list_programs" in names, "tools/list has no list_programs: " + repr(names))
+                print("ok   tools/list: " + ", ".join(names))
+
+                programs = await check_list_programs(session, "list_programs")
+                print("ok   list_programs: " + str(len(programs)) + " programs")
+
+                started = time.monotonic()
+                first, second = await asyncio.gather(
+                    check_list_programs(session, "concurrent call 1"),
+                    check_list_programs(session, "concurrent call 2"),
+                )
+                check(first == second, "the two concurrent calls disagree")
+                print("ok   two concurrent tool calls (%.2f s)" % (time.monotonic() - started))
+
+                async def notify_during_call():
+                    await asyncio.sleep(0.1)
+                    #  Cancelling an unknown request is allowed and ignored.
+                    await session.send_notification(types.CancelledNotification(
+                        params=types.CancelledNotificationParams(request_id=987654, reason="agent check"),
+                    ))
+                    await session.send_ping()
+
+                await asyncio.gather(
+                    check_list_programs(session, "call with a notification"),
+                    notify_during_call(),
+                )
+                print("ok   notification and ping during a tool call")
+
+        #  A second session on the same HTTP client, after the first ended.
+        async with streamable_http_client(url, http_client=http_client) as (read_stream, write_stream):
+            async with ClientSession(read_stream, write_stream) as session:
+                await session.initialize()
+                await check_list_programs(session, "second session")
+                print("ok   second session")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--exe", help="SerialPrograms executable to start with --agent-api-test-server")
+    parser.add_argument("--url", help="URL of a test server that is already running")
+    parser.add_argument("--token", help="access token of that test server")
+    args = parser.parse_args()
+    if bool(args.exe) == bool(args.url) or (args.url and not args.token):
+        parser.error("give either --exe, or --url and --token")
+
+    process = None
+    output = []
+    lines = None
+    try:
+        if args.exe:
+            process, url, token, output, lines = start_test_server(args.exe)
+        else:
+            url, token = args.url, args.token
+        print("Testing " + url)
+        asyncio.run(run_checks(url, token))
+        print("PASSED: all checks")
+        return 0
+    except Exception as e:
+        #  The SDK reports transport failures as exception groups.
+        print("FAILED: " + type(e).__name__ + ": " + str(e))
+        for inner in getattr(e, "exceptions", []):
+            print("    " + type(inner).__name__ + ": " + str(inner))
+        return 1
+    finally:
+        if process is not None:
+            stop_test_server(process)
+            while lines is not None:
+                try:
+                    line = lines.get_nowait()
+                except queue.Empty:
+                    break
+                if line is None:
+                    break
+                output.append(line)
+            server_lines = [line for line in output if "[AgentServer]" in line]
+            print("--- test server log (" + str(len(server_lines)) + " agent lines) ---")
+            for line in server_lines:
+                print(line)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
