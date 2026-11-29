@@ -55,6 +55,7 @@ The tools, their argument schemas and the instructions sent to agents are define
 | `wait_for_program` | `{"timeout_s": N}`. Returns as soon as the open program's state changes (or another program is opened), or after `timeout_s`: its status plus `changed` (`false` on a timeout, with a `note`) and `timeout_s` (the one used). At most 240 s: a larger `timeout_s` is clamped, and the result has `clamped_from`. The cap stays under the 300 s read timeout of common MCP clients; long hunts are checked on a schedule instead. |
 | `get_options` | The open program's options: `{"identifier": ..., "options": {...}}`, where `options` is exactly what the program's settings save (`ProgramInstance::to_json()`): an object keyed by option name; a group of options is an object of its own options (with `"Enabled"` if it can be switched off). The console setup (controller, capture card) isn't included and can't be set. Readable while the program runs. Refused while a nested event loop runs on the GUI thread. Programs with tables can give long output. |
 | `set_options` | `{"options": {...}}`: some of `get_options`' keys with new values in the same form. For a group, only the keys named change; any other value replaces the option's value. All or nothing: unknown names and rejected values (wrong type, out of range, not a choice) each give one error, naming the option (`GROUP.KEY` inside groups), and nothing changes. Changes that make the options invalid (the options' own `check_validity()`, then the program's, `ProgramInstance::check_validity()`) give one error, naming all the changed options, since the check doesn't say which option is at fault. Hidden and read-only options can be set too: the saved form doesn't say which they are. Refused while the program is running or stopping, while a nested event loop runs on the GUI thread (e.g. the Restore Defaults confirmation box, which would then wipe the change), and when no program is open. Changes are made on the GUI thread, like the user's edits: the panel shows them at once, and they are saved when the user's would be (when the panel closes or another program opens). Returns the program and the changed options, read in the same GUI-thread call. |
+| `list_locations` | Every Legends Z-A travel spot, in the fast travel menu's order: exactly `{"locations": [{"slug", "display_name"}, ...]}` (the research bridge, `AgentIntegrations/ResearchBridge`, accepts nothing else). From PA's location database (`PokemonLZA::TRAVEL_SPOTS()`): each slug once, without the hyperspace entry point; `display_name` is the English in-game name, numbered where several travel spots share one ("Lumiose Sewers 1"). The slugs are the choices of the "Fast Travel To" program's (`PokemonLZA:FastTravelTo`) `DESTINATION` option, so a trip is `open_program` → `set_options {"DESTINATION": slug}` → `start_program` → `wait_for_program`: `last_stop` is `finished` ("Arrived at ...") or `error` (not in the fast travel list, or pursued by wild Pokémon). The program refuses `battle-zone-1/2/3` (its `check_validity()`, so `set_options` rejects them): the fast travel list shows all three as "Battle Zone", and `open_map_and_fly_to()` finds spots by the name it reads, so it can't tell them apart (it does tell the two Lumiose Sewers apart, by the map). They stay in the list because they are travel spots, and the research bridge's fixture has them. Static data: no backend, no GUI thread. This is the one tool that names a game: `AgentServer_Tools.cpp` includes `VideoGames/PokemonLZA/Resources/PokemonLZA_TravelSpotNames.h`, which has only the slugs and names. |
 
 ## Code
 
@@ -192,7 +193,13 @@ stops, and a tracker state change), `get_options` and
 names, a program-level validity rule, while running or
 stopping, none open, and refused without a main window; the fake programs'
 options are real `ConfigOption`s, so these run the real
-`apply_option_changes()`), `apply_option_changes()` itself (an option that
+`apply_option_changes()`), `list_locations` (its exact shape, every travel spot
+once in menu order, the English names) and the Fast Travel To trip
+(`list_locations` → `open_program` → `set_options` → `start_program` →
+`wait_for_program`; a run ending with the real program's not-found and pursued
+errors; unknown destinations rejected with nothing changed; the real program's
+options, which refuse the Battle Zones, and its place in the real program list),
+`apply_option_changes()` itself (an option that
 throws while loading, and a listener that changes another option: both are
 put back). The tests that track programs in the program
 tracker singleton run one after another in one registered test
@@ -216,7 +223,9 @@ The exit code is 0 when all pass. The other command-line tests need the
 
 `agent_mcp_client_check.py` connects with the official MCP Python SDK
 (`pip install mcp`) and checks `initialize`, `tools/list`, `list_programs`,
-`open_program`, `program_status`, `get_options` and `set_options` (including their errors), `start_program`,
+`open_program`, `program_status`, `get_options` and `set_options` (including their errors), `list_locations`
+(its slugs against the research bridge's test fixture, and, if the bridge's Python
+package can be imported, the bridge's own parser) with the Fast Travel To destination, `start_program`,
 `stop_program` and `wait_for_program` (a timeout, a wait above the cap that a
 concurrent `stop_program` ends, and the harmless repeats), two tool calls at once, a notification and a ping during a tool call, and a second
 session. It starts the app's agent test server itself:

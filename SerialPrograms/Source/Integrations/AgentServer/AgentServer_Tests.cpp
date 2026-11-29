@@ -23,6 +23,7 @@
 #include "Common/Cpp/ScopeExit.h"
 #include "Common/Cpp/TestRunners/UnitTestDatabase.h"
 #include "Integrations/ProgramTracker.h"
+#include "VideoGames/PokemonLZA/Programs/PokemonLZA_FastTravelTo.h"
 #include "AgentServer_ProgramBackend.h"
 #include "AgentServer_TestHarness.h"
 #include "AgentServer_Tests.h"
@@ -1270,12 +1271,263 @@ void test_options_production_backend(Logger& logger, ThreadPool& thread_pool){
 }
 
 
+//  ---- list_locations and the Fast Travel To program ----
+
+//  How many Legends Z-A travel spots PA's location database has.
+const size_t TRAVEL_SPOT_COUNT = 67;
+
+//  list_locations' "locations", checking its shape: exactly
+//  {"locations": [{"slug", "display_name"}, ...]}, with no duplicates.
+json list_locations_of(McpTestClient& client){
+    json result = call_ok(client, "list_locations");
+    test_check(result.is_object() && result.size() == 1 && result.contains("locations"), "list_locations: wrong shape: " + result.dump());
+    const json& locations = result["locations"];
+    test_check(locations.is_array(), "list_locations: \"locations\" isn't an array: " + result.dump());
+    std::set<std::string> slugs;
+    std::set<std::string> names;
+    for (const json& location : locations){
+        test_check(
+            location.is_object() && location.size() == 2 &&
+            location.contains("slug") && location["slug"].is_string() &&
+            location.contains("display_name") && location["display_name"].is_string(),
+            "list_locations: a location isn't {\"slug\", \"display_name\"}: " + location.dump()
+        );
+        std::string slug = location["slug"].get<std::string>();
+        std::string name = location["display_name"].get<std::string>();
+        test_check(!slug.empty() && !name.empty(), "list_locations: an empty slug or name: " + location.dump());
+        test_check(slugs.insert(slug).second, "list_locations: duplicate slug: " + slug);
+        test_check(names.insert(name).second, "list_locations: duplicate display name: " + name);
+    }
+    return locations;
+}
+
+//  The display name of "slug" in list_locations' "locations", or "".
+std::string display_name_of(const json& locations, const std::string& slug){
+    for (const json& location : locations){
+        if (location["slug"] == slug){
+            return location["display_name"].get<std::string>();
+        }
+    }
+    return "";
+}
+
+
+//  list_locations returns every travel spot once, in the fast travel menu's
+//  order, with English names: without the hyperspace entry point, and with
+//  one wild-zone-20 (PA's database has it twice), as the research bridge's
+//  test fixture (AgentIntegrations/ResearchBridge/tests/fixtures/locations.json)
+//  has them. agent_mcp_client_check.py compares the slugs with that fixture.
+void test_list_locations(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+
+    json locations = list_locations_of(client);
+    test_check(
+        locations.size() == TRAVEL_SPOT_COUNT,
+        "Expected " + std::to_string(TRAVEL_SPOT_COUNT) + " travel spots: " + locations.dump()
+    );
+    test_check(
+        locations.front()["slug"] == "centrico-plaza" && locations.back()["slug"] == "battle-zone-3",
+        "Not in the menu's order: " + locations.dump()
+    );
+    test_check(display_name_of(locations, "hyperspace-entry-point").empty(), "The hyperspace entry point is listed.");
+    const std::vector<std::pair<std::string, std::string>> names{
+        {"vert-pokemon-center", "Vert Pok\xc3\xa9mon Center"},
+        {"gare-de-lumiose", "Gare de Lumiose"},
+        {"cafe-action", "Caf\xc3\xa9 Action!"},
+        {"wild-zone-20", "Wild Zone 20"},
+        {"lumiose-sewers-1", "Lumiose Sewers 1"},
+        {"lumiose-sewers-2", "Lumiose Sewers 2"},
+        {"battle-zone-1", "Battle Zone 1"},
+        {"battle-zone-3", "Battle Zone 3"},
+    };
+    for (const auto& item : names){
+        test_check(
+            display_name_of(locations, item.first) == item.second,
+            item.first + " should be \"" + item.second + "\": " + locations.dump()
+        );
+    }
+    call_fails(client, "list_locations", {{"verbose", true}}, "unknown argument");
+}
+
+
+//  An agent's whole trip: list_locations, open the Fast Travel To program,
+//  set its destination to one of the slugs, start it and wait for it to
+//  finish.
+void test_fast_travel_trip(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+
+    json locations = list_locations_of(client);
+    const std::string slug = "vert-pokemon-center";
+    const std::string name = display_name_of(locations, slug);
+    test_check(!name.empty(), slug + " is not listed.");
+
+    check_status(
+        call_ok(client, "open_program", {{"identifier", FAKE_FAST_TRAVEL_TO}}),
+        FAKE_FAST_TRAVEL_TO, "stopped", ""
+    );
+    test_check(
+        get_options_of(client, FAKE_FAST_TRAVEL_TO) == json{{"DESTINATION", "centrico-plaza"}},
+        "Wrong default options."
+    );
+    json changed = call_ok(client, "set_options", {{"options", {{"DESTINATION", slug}}}});
+    test_check(changed["options"] == json{{"DESTINATION", slug}}, "set_options: wrong result: " + changed.dump());
+    test_check(
+        to_nlohmann(fixture.backend.fast_travel_options.to_json())["DESTINATION"] == slug,
+        "The destination option doesn't hold " + slug + "."
+    );
+
+    json started = call_ok(client, "start_program");
+    check_status(started, FAKE_FAST_TRAVEL_TO, "running", "");
+    check_changed(started, true);
+
+    //  What the program does when it arrives.
+    const std::string arrived = NintendoSwitch::PokemonLZA::fast_travel_arrived_message(name);
+    AsyncTask flight = after_delay(thread_pool, std::chrono::milliseconds(200), [&]{
+        fixture.backend.set_program_stats("Arrived: 1, Not Found: 0, Pursued: 0");
+        fixture.backend.end_program_run(ProgramStopReason::FINISHED, arrived);
+    });
+    json result = call_ok(client, "wait_for_program", {{"timeout_s", 30}});
+    flight.wait_and_rethrow_exceptions();
+    check_status(result, FAKE_FAST_TRAVEL_TO, "stopped", "Arrived: 1, Not Found: 0, Pursued: 0");
+    check_changed(result, true);
+    check_last_stop(result, "finished", arrived);
+}
+
+
+//  The destination takes only list_locations' slugs: anything else is
+//  rejected and changes nothing.
+void test_fast_travel_unknown_destination(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    call_ok(client, "open_program", {{"identifier", FAKE_FAST_TRAVEL_TO}});
+    call_ok(client, "set_options", {{"options", {{"DESTINATION", "hotel-z"}}}});
+
+    const json before = get_options_of(client, FAKE_FAST_TRAVEL_TO);
+    //  A display name is not a slug, though the option loads saved display
+    //  names for backward compatibility.
+    for (const char* destination : {"no-such-spot", "hyperspace-entry-point", "Hotel Z", ""}){
+        set_options_fails(
+            client, {{"DESTINATION", destination}},
+            {"option 'DESTINATION'", "not one of its choices", "it is \"hotel-z\""}
+        );
+    }
+    set_options_fails(client, {{"DESTINATION", 3}}, {"option 'DESTINATION' takes a string"});
+    test_check(get_options_of(client, FAKE_FAST_TRAVEL_TO) == before, "A rejected destination changed the options.");
+    test_check(
+        to_nlohmann(fixture.backend.fast_travel_options.to_json())["DESTINATION"] == "hotel-z",
+        "A rejected destination changed the option."
+    );
+}
+
+
+//  A trip that fails: the program ends with an error (with the real
+//  program's messages) when the travel spot isn't in the fast travel list,
+//  and when wild Pokemon are pursuing the player.
+void test_fast_travel_errors(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    const std::string name = display_name_of(list_locations_of(client), "wild-zone-7");
+    test_check(!name.empty(), "wild-zone-7 is not listed.");
+    call_ok(client, "open_program", {{"identifier", FAKE_FAST_TRAVEL_TO}});
+    call_ok(client, "set_options", {{"options", {{"DESTINATION", "wild-zone-7"}}}});
+
+    const std::vector<std::pair<std::string, std::string>> runs{
+        {"Arrived: 0, Not Found: 1, Pursued: 0", NintendoSwitch::PokemonLZA::fast_travel_not_found_message(name)},
+        {"Arrived: 0, Not Found: 1, Pursued: 1", NintendoSwitch::PokemonLZA::fast_travel_pursued_message(name)},
+    };
+    for (const auto& run : runs){
+        check_changed(call_ok(client, "start_program"), true);
+        AsyncTask failure = after_delay(thread_pool, std::chrono::milliseconds(200), [&]{
+            fixture.backend.set_program_stats(run.first);
+            fixture.backend.end_program_run(ProgramStopReason::PROGRAM_ERROR, run.second);
+        });
+        json result = call_ok(client, "wait_for_program", {{"timeout_s", 30}});
+        failure.wait_and_rethrow_exceptions();
+        check_status(result, FAKE_FAST_TRAVEL_TO, "stopped", run.first);
+        check_changed(result, true);
+        check_last_stop(result, "error", run.second);
+    }
+}
+
+
+//  The real Fast Travel To program has the fake one's destination option:
+//  its choices are list_locations' slugs, and nothing else. It refuses the
+//  Battle Zones, which it can't tell apart.
+void test_fast_travel_program_options(Logger&, ThreadPool&){
+    NintendoSwitch::PokemonLZA::FastTravelTo program;
+    json options = to_nlohmann(program.to_json());
+    test_check(options["DESTINATION"] == "centrico-plaza", "Wrong default destination: " + options.dump());
+    test_check(options["LANGUAGE"].is_string(), "The program has no LANGUAGE option: " + options.dump());
+
+    std::vector<NintendoSwitch::PokemonLZA::TravelSpotName> locations = NintendoSwitch::PokemonLZA::travel_spot_names();
+    test_check(locations.size() == TRAVEL_SPOT_COUNT, "Wrong number of travel spots: " + std::to_string(locations.size()));
+    for (const NintendoSwitch::PokemonLZA::TravelSpotName& location : locations){
+        JsonValue change = from_nlohmann(json{{"DESTINATION", location.slug}});
+        std::vector<std::string> errors = apply_option_changes(program.options(), *change.to_object(), [&]{
+            return program.check_validity();
+        });
+        if (location.slug.starts_with("battle-zone-")){
+            test_check(
+                errors.size() == 1 && errors[0].find("can't fly to the Battle Zones") != std::string::npos,
+                "The destination should refuse " + location.slug + ": " + json(errors).dump()
+            );
+            continue;
+        }
+        test_check(errors.empty(), "The destination doesn't take " + location.slug + ": " + json(errors).dump());
+        test_check(
+            to_nlohmann(program.to_json())["DESTINATION"] == location.slug,
+            "The destination isn't " + location.slug + "."
+        );
+    }
+    JsonValue unknown = from_nlohmann(json{{"DESTINATION", "hyperspace-entry-point"}});
+    test_check(
+        apply_option_changes(program.options(), *unknown.to_object(), nullptr).size() == 1,
+        "The destination took the hyperspace entry point."
+    );
+}
+
+
+//  The production backend: Fast Travel To is in the Legends Z-A program
+//  list, and list_locations has every travel spot. Its ProgramBackend
+//  listens to the tracker singleton: see test_production_backend_with_tracker().
+void test_fast_travel_production_backend(Logger& logger, ThreadPool& thread_pool){
+    CapturingLogger log(logger);
+    ProgramBackend backend;
+    AgentService service(log, thread_pool, backend);
+    start_on_free_port(service, AgentServiceFixture::default_config());
+
+    McpTestClient client(thread_pool, service.status().port, TEST_ACCESS_TOKEN);
+    client.initialize();
+    json programs = call_ok(client, "list_programs")["programs"];
+    auto program = std::find_if(programs.begin(), programs.end(), [](const json& item){
+        return item["identifier"] == FAKE_FAST_TRAVEL_TO;
+    });
+    test_check(program != programs.end(), FAKE_FAST_TRAVEL_TO + " is not listed.");
+    test_check(
+        (*program)["display_name"] == "Fast Travel To" &&
+        (*program)["category"] == "Pok\xc3\xa9mon LZA" &&
+        (*program)["section"] == "General",
+        "Fast Travel To is listed wrong: " + program->dump()
+    );
+
+    json locations = list_locations_of(client);
+    test_check(locations.size() == TRAVEL_SPOT_COUNT, "Wrong number of travel spots: " + locations.dump());
+}
+
+
 //  The tests that use the program tracker singleton, one after the other:
 //  the tests run in parallel.
 void test_production_backend_with_tracker(Logger& logger, ThreadPool& thread_pool){
     test_open_program_production_backend(logger, thread_pool);
     test_start_stop_wait_production_backend(logger, thread_pool);
     test_options_production_backend(logger, thread_pool);
+    test_fast_travel_production_backend(logger, thread_pool);
 }
 
 
@@ -1423,6 +1675,11 @@ void add_tests_AgentServer(UnitTestDatabase& database, ThreadPool& thread_pool){
     database.add<AgentServerTest>("AgentServer - set_options with a program's own validity rule", thread_pool, test_set_options_program_validity);
     database.add<AgentServerTest>("AgentServer - apply_option_changes puts the options back after an exception", thread_pool, test_apply_option_changes_exception);
     database.add<AgentServerTest>("AgentServer - apply_option_changes puts back options a listener changed", thread_pool, test_apply_option_changes_listener);
+    database.add<AgentServerTest>("AgentServer - list_locations", thread_pool, test_list_locations);
+    database.add<AgentServerTest>("AgentServer - Fast Travel To trip", thread_pool, test_fast_travel_trip);
+    database.add<AgentServerTest>("AgentServer - Fast Travel To rejects unknown destinations", thread_pool, test_fast_travel_unknown_destination);
+    database.add<AgentServerTest>("AgentServer - Fast Travel To not found and pursued", thread_pool, test_fast_travel_errors);
+    database.add<AgentServerTest>("AgentServer - Fast Travel To program's options", thread_pool, test_fast_travel_program_options);
 }
 
 

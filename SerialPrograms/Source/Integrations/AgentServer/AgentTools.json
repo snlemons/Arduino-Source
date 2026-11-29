@@ -19,7 +19,8 @@
         "- Never release, trade or delete Pokemon, and never save over anything, except as part of a program's own documented behavior.",
         "- Every tool call is shown to the user in SerialPrograms and written to its log.",
         "- `start_program` and `stop_program` start and stop the open program, as its Start/Stop button does. Programs such as shiny hunts can run for hours, so check on one with `wait_for_program` from time to time (it returns when the state changes, or after at most 240 s) instead of keeping one call open. Once a program has stopped, `last_stop` says why: `finished` (it ended by itself, e.g. Bench Sit stopping on a shiny), `stopped` (a stop request, or its panel closing) or `error` (with the error message).",
-        "- `get_options` shows the open program's options, and `set_options` changes some of them by name. Check them before starting a program. They can't be changed while it runs."
+        "- `get_options` shows the open program's options, and `set_options` changes some of them by name. Check them before starting a program. They can't be changed while it runs.",
+        "- To fast travel in Pokemon Legends: Z-A, run the \"PokemonLZA:FastTravelTo\" program: `list_locations` lists the travel spots; `open_program` the program, `set_options` its `DESTINATION` to a travel spot's slug (and its `LANGUAGE` to the game's language, e.g. \"eng\", if it isn't already), `start_program` it, and call `wait_for_program` until it has stopped. Its `last_stop` is then `finished` with \"Arrived at <travel spot>.\", or `error` with what went wrong: the travel spot isn't in the fast travel list (not unlocked yet, or the wrong game language), or wild Pokemon are pursuing the player (get away from them first). Only travel spots the player has unlocked can be reached, and not the Battle Zones yet."
     ],
     "definitions": {},
     "tools": [
@@ -91,6 +92,12 @@
                 "required": ["options"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "list_locations",
+            "hosts": ["app"],
+            "description": "List every Pokemon Legends: Z-A travel spot (fast travel destination) in SerialPrograms' location database, in the fast travel menu's order: {\"locations\": [{\"slug\", \"display_name\"}, ...]}. slug names the travel spot (e.g. \"vert-pokemon-center\"); display_name is its English in-game name, numbered where several travel spots share one (\"Lumiose Sewers 1\"). The slugs are exactly the choices of the \"PokemonLZA:FastTravelTo\" program's DESTINATION option. A trip: open_program \"PokemonLZA:FastTravelTo\", set_options {\"DESTINATION\": \"<slug>\"}, start_program, then wait_for_program until it has stopped: last_stop is \"finished\" (\"Arrived at <display_name>.\") or \"error\" (not in the fast travel list: not unlocked yet, or its LANGUAGE option doesn't match the game; or pursued by wild Pokemon). The list includes travel spots the player hasn't unlocked yet. Fast Travel To refuses battle-zone-1, battle-zone-2 and battle-zone-3 for now (set_options says why): the fast travel list shows them with the same name and it can't tell them apart.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
         }
     ]
 }

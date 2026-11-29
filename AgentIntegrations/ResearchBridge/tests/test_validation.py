@@ -10,6 +10,8 @@ import pytest
 from conftest import CANARY, REPLIES, FakeWebAgent, read_reply
 from research_bridge import contract
 from research_bridge.contract import MAX_REPLY_CHARS
+from research_bridge.question import Question, QuestionError
+from research_bridge.validate import Rejected, validate_reply
 
 ACCEPT = "accepted"
 REJECT = "rejected"
@@ -211,3 +213,18 @@ async def test_prompt_asks_for_exactly_the_contract(make_bridge, locations):
     assert f"at most {contract.MAX_DIRECTIONS_CHARS} characters" in user_prompt
     for value in contract.enum_values(contract.TimeOfDay) + contract.enum_values(contract.Confidence):
         assert f'"{value}"' in user_prompt
+
+
+@pytest.mark.parametrize("field,value", [("species", "Pikachu!"), ("area", "Café Action!")])
+def test_exclamation_mark_is_still_rejected_in_answer_names(field, value):
+    # Only PA's location list may have "!" in names; the web agent's answer may not.
+    reply = json.loads(read_reply("valid_two_candidates.json"))
+    reply["candidates"][0][field] = value
+    result = validate_reply(json.dumps(reply), Question("Pikachu"), ["vert-pokemon-center", "wild-zone-5"])
+    assert isinstance(result, Rejected)
+    assert any(reason.startswith(f"candidates[0].{field}:") for reason in result.reasons)
+
+
+def test_exclamation_mark_is_still_rejected_in_question_names():
+    with pytest.raises(QuestionError):
+        Question.parse("Pikachu!")

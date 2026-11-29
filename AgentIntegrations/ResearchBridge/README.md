@@ -59,7 +59,9 @@ Schema, which is also what the prompt sends).
 | `sources` | list of strings | 1 to 5 distinct plain `http(s)` URLs, each ≤ 300 chars |
 
 "Name characters" are letters (including accented ones), digits, space and
-`. ' ’ : - ♀ ♂ & ( ) , /`. No other fields are allowed anywhere, types are
+`. ' ’ : - ♀ ♂ & ( ) , /` (`NAME_PATTERN`). PA's location list may also
+use `!` in display names (`LOCATION_NAME_PATTERN`, for "Café Action!"); the
+answer's names may not. No other fields are allowed anywhere, types are
 strict (no `"3"` for a number or `3` for a string), duplicate keys are
 rejected, and the whole reply is capped at 16,000 characters.
 
@@ -178,7 +180,7 @@ with the same JSON also given as the text content. The bridge reads only
 the structured content and checks that it is exactly this object: the only
 top-level key is `locations`, a non-empty list (at most 500 entries) of
 objects whose only keys are `slug` (in the contract's slug format) and
-`display_name` (in the contract's name format, at most 60 characters),
+`display_name` (name characters or `!`, at most 60 characters),
 with no duplicate slugs. The text content is not read or checked.
 
 The slugs and display names are listed in the prompt so the web agent picks

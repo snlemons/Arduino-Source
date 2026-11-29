@@ -70,6 +70,12 @@ def test_location_list_keeps_names_the_contract_allows():
     assert parse_location_list(data) == {"nidoran-garden": "Nidoran♀ Garden"}
 
 
+def test_location_list_allows_an_exclamation_mark():
+    # A real travel spot name in PA's location database.
+    data = {"locations": [{"slug": "cafe-action", "display_name": "Café Action!"}]}
+    assert parse_location_list(data) == {"cafe-action": "Café Action!"}
+
+
 @pytest.mark.parametrize(
     "data",
     [
