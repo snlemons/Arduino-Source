@@ -570,8 +570,11 @@ void test_missing_host(Logger& logger, ThreadPool& thread_pool){
 //  A session with no requests for longer than the idle timeout ends: the agent
 //  is no longer shown as connected, and the session ID is no longer accepted.
 void test_idle_session_expiry(Logger& logger, ThreadPool& thread_pool){
+    //  Long enough that a request under load (the tests run in parallel)
+    //  comes well within it, short enough not to slow the suite.
+    const std::chrono::milliseconds idle_timeout(2000);
     AgentServiceConfig config = AgentServiceFixture::default_config();
-    config.mcp.session_idle_timeout = std::chrono::milliseconds(500);
+    config.mcp.session_idle_timeout = idle_timeout;
     AgentServiceFixture fixture(logger, thread_pool, config);
 
     McpTestClient client = fixture.make_client();
@@ -579,15 +582,17 @@ void test_idle_session_expiry(Logger& logger, ThreadPool& thread_pool){
     AgentServiceStatus status = fixture.service.status();
     test_check(status.agent_connected && !status.agent_last_seen.empty(), "The status doesn't show the agent and when it was seen.");
 
-    //  Requests keep the session alive.
-    for (int c = 0; c < 4; c++){
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    //  Requests keep the session alive: together they span two timeouts,
+    //  so the session would have ended without them, while each gap is
+    //  a third of the timeout, which leaves room for slow requests.
+    for (int c = 0; c < 6; c++){
+        std::this_thread::sleep_for(idle_timeout / 3);
         client.call_tool("list_programs");
     }
     fixture.service.expire_idle_sessions();
     test_check(fixture.service.status().agent_connected, "An active session ended.");
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+    std::this_thread::sleep_for(idle_timeout + std::chrono::milliseconds(500));
     fixture.service.expire_idle_sessions();
     status = fixture.service.status();
     test_check(!status.agent_connected, "An idle session is still shown as connected.");
