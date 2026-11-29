@@ -711,6 +711,20 @@ AsyncTask after_delay(ThreadPool& thread_pool, std::chrono::milliseconds delay, 
     });
 }
 
+//  Waits until "condition" is true, for at most 30 s: what the tests wait for
+//  happens on the server's threads, which can be slow under load. Returns
+//  whether it became true, so a test fails instead of hanging.
+bool poll_until(const std::function<bool()>& condition){
+    WallClock give_up = current_time() + std::chrono::seconds(30);
+    while (!condition()){
+        if (current_time() >= give_up){
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+}
+
 //  Runs "action" on the pool once "reads" (a count of reads of the program's
 //  status) goes up, e.g. to change the program's state after a
 //  wait_for_program call has read it, however long the call waited in the
@@ -718,12 +732,9 @@ AsyncTask after_delay(ThreadPool& thread_pool, std::chrono::milliseconds delay, 
 AsyncTask after_status_read(ThreadPool& thread_pool, const std::atomic<size_t>& reads, std::function<void()> action){
     size_t before = reads.load();
     return thread_pool.dispatch_now_blocking([&reads, before, action = std::move(action)]{
-        //  Bounded, so a call that never reads the status fails the test
-        //  instead of hanging it.
-        WallClock give_up = current_time() + std::chrono::seconds(30);
-        while (reads.load() == before && current_time() < give_up){
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
+        //  Runs it anyway after the give-up time, so the test fails instead
+        //  of hanging.
+        poll_until([&]{ return reads.load() != before; });
         action();
     });
 }
@@ -1017,8 +1028,7 @@ void test_start_stop_wait_production_backend(Logger& logger, ThreadPool& thread_
         ScopeExit release_stop([&]{
             open.hold_stop = false;     //  before "stop" is waited for
         });
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
-        test_check(open.stop_calls == 1, "The program wasn't asked to stop.");
+        test_check(poll_until([&]{ return open.stop_calls == 1; }), "The program wasn't asked to stop.");
         start = current_time();
         check_status(call_ok(client, "program_status"), BENCH_SIT, "running", "Sits: 7");
         check_changed(call_ok(client, "wait_for_program", {{"timeout_s", 0.3}}), false, "didn't change");
