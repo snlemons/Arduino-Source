@@ -11,6 +11,7 @@
 #include "Common/Cpp/Json/JsonObject.h"
 #include "Common/Cpp/Json/JsonTools.h"
 #include "Integrations/ProgramTrackerInterfaces.h"
+#include "VideoGames/PokemonLZA/Resources/PokemonLZA_TravelSpotNames.h"
 #include "AgentServer_Backend.h"
 #include "AgentServer_Tools.h"
 
@@ -259,6 +260,22 @@ McpToolResult tool_set_options(AgentBackend& backend, const json& arguments){
 }
 
 
+//  The one tool that names a game: static data from PA's Legends Z-A location
+//  database, so it needs no backend.
+McpToolResult tool_list_locations(AgentBackend&, const json&){
+    json locations = json::array();
+    for (const NintendoSwitch::PokemonLZA::TravelSpotName& location : NintendoSwitch::PokemonLZA::travel_spot_names()){
+        locations.push_back({
+            {"slug", location.slug},
+            {"display_name", location.display_name},
+        });
+    }
+    return McpToolResult::json_object({
+        {"locations", std::move(locations)},
+    });
+}
+
+
 const std::map<std::string, ToolFunction>& tool_table(){
     static const std::map<std::string, ToolFunction> table{
         {"list_programs", tool_list_programs},
@@ -269,6 +286,7 @@ const std::map<std::string, ToolFunction>& tool_table(){
         {"wait_for_program", tool_wait_for_program},
         {"get_options", tool_get_options},
         {"set_options", tool_set_options},
+        {"list_locations", tool_list_locations},
     };
     return table;
 }

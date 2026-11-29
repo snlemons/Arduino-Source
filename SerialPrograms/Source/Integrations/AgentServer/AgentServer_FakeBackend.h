@@ -27,19 +27,31 @@
 #include "Common/Cpp/Options/SimpleIntegerOption.h"
 #include "Common/Cpp/Options/TimeDurationOption.h"
 #include "Integrations/ProgramTrackerInterfaces.h"
+#include "VideoGames/PokemonLZA/Resources/PokemonLZA_TravelSpotNames.h"
 #include "AgentServer_Backend.h"
 
 namespace PokemonAutomation{
 namespace AgentServer{
 
 
+//  A fake program's options, and its whole validity check, as
+//  ProgramInstance::check_validity() would make it.
+class FakeOptions : public BatchOption{
+public:
+    using BatchOption::BatchOption;
+    virtual std::string program_check_validity() const{
+        return check_validity();
+    }
+};
+
+
 //  The fake programs' options: real options, like some of Bench Sit's, and
 //  a program-level validity rule, so set_options goes through the real
 //  apply_option_changes().
-class FakeProgramOptions : public BatchOption{
+class FakeProgramOptions : public FakeOptions{
 public:
     FakeProgramOptions()
-        : BatchOption(LockMode::UNLOCK_WHILE_RUNNING)
+        : FakeOptions(LockMode::UNLOCK_WHILE_RUNNING)
         , WALK_DIRECTION(
             "Run Direction:",
             {
@@ -78,7 +90,7 @@ public:
 
     //  Like ProgramInstance::check_validity() in a program that adds a rule
     //  across options.
-    std::string program_check_validity() const{
+    virtual std::string program_check_validity() const override{
         std::string error = check_validity();
         if (!error.empty()){
             return error;
@@ -98,6 +110,33 @@ public:
 };
 
 
+//  The fake Fast Travel To program, and its options: a destination whose
+//  choices are list_locations' slugs, like the real program's (which the
+//  tests check), defaulting to the first.
+inline const std::string FAKE_FAST_TRAVEL_TO = "PokemonLZA:FastTravelTo";
+
+inline IntegerEnumDropdownDatabase make_fake_destination_database(){
+    IntegerEnumDropdownDatabase database;
+    size_t index = 0;
+    for (const NintendoSwitch::PokemonLZA::TravelSpotName& spot : NintendoSwitch::PokemonLZA::travel_spot_names()){
+        database.add(index++, spot.slug, spot.display_name);
+    }
+    return database;
+}
+
+class FakeFastTravelOptions : public FakeOptions{
+public:
+    FakeFastTravelOptions()
+        : FakeOptions(LockMode::LOCK_WHILE_RUNNING)
+        , DESTINATION("Destination:", make_fake_destination_database(), LockMode::LOCK_WHILE_RUNNING, 0)
+    {
+        PA_ADD_OPTION(DESTINATION);
+    }
+
+    IntegerEnumDropdownOption DESTINATION;
+};
+
+
 class FakeAgentBackend : public AgentBackend{
 public:
     FakeAgentBackend()
@@ -105,6 +144,7 @@ public:
             {"PokemonLZA:ShinyHunt-BenchSit", "Bench Sit", "Pok\xc3\xa9mon LZA", "Shiny Hunting"},
             {"PokemonLZA:BoxSorter", "Box Sorter", "Pok\xc3\xa9mon LZA", "General"},
             {"NintendoSwitch:PreventSleep", "Prevent Sleep", "Nintendo Switch", ""},
+            {FAKE_FAST_TRAVEL_TO, "Fast Travel To", "Pok\xc3\xa9mon LZA", "General"},
         }
     {}
 
@@ -138,6 +178,11 @@ public:
             return;
         }
         m_open = AgentProgramStatus{identifier, ProgramState::STOPPED, "", current_time(), std::nullopt, ++m_opened};
+        if (identifier == FAKE_FAST_TRAVEL_TO){
+            m_open_options = &fast_travel_options;
+        }else{
+            m_open_options = &options;
+        }
     }
 
     virtual std::optional<AgentProgramStatus> program_status() const override{
@@ -156,14 +201,15 @@ public:
         open_program_or_throw().stats = std::move(stats);
     }
 
-    //  The fake programs all share one set of options. Like the program
-    //  tracker, changing them is refused while the program runs or stops.
+    //  Fast Travel To has its own options; the other fake programs all share
+    //  one set. Like the program tracker, changing them is refused while the
+    //  program runs or stops.
     virtual AgentProgramOptions get_options() const override{
         std::lock_guard<Mutex> lg(m_lock);
         if (!m_open){
             throw AgentToolError(NO_OPEN_PROGRAM_ERROR);
         }
-        return AgentProgramOptions{m_open->identifier, options.to_json()};
+        return AgentProgramOptions{m_open->identifier, m_open_options->to_json()};
     }
     virtual AgentProgramOptions set_options(const JsonObject& changes) override{
         set_options_calls++;
@@ -175,13 +221,14 @@ public:
         if (!error.empty()){
             throw AgentToolError(error);
         }
-        std::vector<std::string> errors = apply_option_changes(options, changes, [this]{
-            return options.program_check_validity();
+        FakeOptions& open_options = *m_open_options;
+        std::vector<std::string> errors = apply_option_changes(open_options, changes, [&]{
+            return open_options.program_check_validity();
         });
         if (!errors.empty()){
             throw rejected_options_error(errors);
         }
-        return AgentProgramOptions{m_open->identifier, options.to_json()};
+        return AgentProgramOptions{m_open->identifier, open_options.to_json()};
     }
 
 private:
@@ -261,6 +308,7 @@ public:
 
     //  Read them in tests only while no tool call is in flight.
     FakeProgramOptions options;
+    FakeFastTravelOptions fast_travel_options;
 
     //  How long each list_programs call takes, to let clients overlap calls.
     std::atomic<std::chrono::milliseconds> list_programs_delay{std::chrono::milliseconds(0)};
@@ -269,6 +317,7 @@ private:
     mutable Mutex m_lock;
     std::vector<AgentProgramInfo> m_programs;
     std::optional<AgentProgramStatus> m_open;
+    FakeOptions* m_open_options = nullptr;     //  the open program's options
     std::string m_start_error;
     uint64_t m_opened = 0;      //  programs opened so far: the program_id of the latest
     StateChangeSignal m_state_changes;

@@ -9,6 +9,10 @@ connects to it with the `mcp` package's Streamable HTTP client, and checks:
     a running program or stopping a stopped one,
   - get_options and set_options: round trip, a partial update, and rejected
     updates (invalid value, unknown name) that change nothing,
+  - list_locations: its exact shape, the same slugs in the same order as the
+    research bridge's test fixture, and (if the bridge's own Python package
+    can be imported) that the bridge accepts it; then the Fast Travel To
+    program's destination takes a listed slug and rejects an unknown one,
   - two tool calls at once,
   - a notification and a ping while a tool call is running,
   - a fresh session after the first one ends.
@@ -24,6 +28,7 @@ Exits 0 if every check passes, 1 otherwise.
 
 import argparse
 import asyncio
+import json
 import os
 import queue
 import subprocess
@@ -38,6 +43,11 @@ import mcp.types as types
 
 READY_PREFIX = "AGENT_TEST_SERVER_READY"
 READY_TIMEOUT_S = 120
+
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", ".."))
+RESEARCH_BRIDGE_DIR = os.path.join(REPO_ROOT, "AgentIntegrations", "ResearchBridge")
+RESEARCH_BRIDGE_LOCATIONS = os.path.join(RESEARCH_BRIDGE_DIR, "tests", "fixtures", "locations.json")
+FAST_TRAVEL_TO = "PokemonLZA:FastTravelTo"
 
 
 class CheckFailed(Exception):
@@ -210,6 +220,45 @@ async def check_options(session):
     check(await get_options(session) == expected, "a rejected set_options changed the options")
 
 
+async def check_locations(session):
+    """Returns a note on whether the research bridge's parser was run."""
+    result = await session.call_tool("list_locations", {})
+    check(not result.is_error, "list_locations failed: " + text_of(result))
+    structured = result.structured_content
+    check(json.loads(text_of(result)) == structured, "list_locations: the text isn't the structured content")
+    check(isinstance(structured, dict) and set(structured) == {"locations"}, "list_locations: wrong shape: " + repr(structured))
+    locations = structured["locations"]
+    for location in locations:
+        check(isinstance(location, dict) and set(location) == {"slug", "display_name"}, "list_locations: wrong entry: " + repr(location))
+
+    with open(RESEARCH_BRIDGE_LOCATIONS, encoding="utf-8") as file:
+        fixture = json.load(file)
+    expected = [location["slug"] for location in fixture["locations"]]
+    slugs = [location["slug"] for location in locations]
+    check(slugs == expected, "list_locations: the slugs differ from the research bridge's fixture:\n  got      " + repr(slugs) + "\n  expected " + repr(expected))
+
+    try:
+        sys.path.insert(0, RESEARCH_BRIDGE_DIR)
+        from research_bridge.locations import parse_location_list
+    except ImportError as e:
+        bridge_note = "research bridge parser not run (" + str(e) + ")"
+    else:
+        try:
+            parsed = parse_location_list(structured)
+        except Exception as e:
+            raise CheckFailed("the research bridge rejects list_locations: " + str(e))
+        check(list(parsed) == slugs, "the research bridge read the list differently: " + repr(parsed))
+        bridge_note = "the research bridge accepts it"
+
+    await call_ok(session, "open_program", {"identifier": FAST_TRAVEL_TO})
+    changed = await call_ok(session, "set_options", {"options": {"DESTINATION": slugs[1]}})
+    check(changed["options"] == {"DESTINATION": slugs[1]}, "set_options DESTINATION: " + repr(changed))
+    await check_tool_error(session, "set_options", {"options": {"DESTINATION": "no-such-spot"}}, "option 'DESTINATION'")
+    options = await get_options(session)
+    check(options["DESTINATION"] == slugs[1], "a rejected destination changed the options: " + repr(options))
+    return str(len(locations)) + " travel spots, " + bridge_note
+
+
 async def run_checks(url, token):
     http_client = create_mcp_http_client(headers={"Authorization": "Bearer " + token})
     async with http_client:
@@ -221,7 +270,7 @@ async def run_checks(url, token):
 
                 tools = await session.list_tools()
                 names = [tool.name for tool in tools.tools]
-                for name in ("list_programs", "open_program", "program_status", "start_program", "stop_program", "wait_for_program", "get_options", "set_options"):
+                for name in ("list_programs", "open_program", "program_status", "start_program", "stop_program", "wait_for_program", "get_options", "set_options", "list_locations"):
                     check(name in names, "tools/list has no " + name + ": " + repr(names))
                 print("ok   tools/list: " + ", ".join(names))
 
@@ -236,6 +285,9 @@ async def run_checks(url, token):
 
                 await check_options(session)
                 print("ok   get_options and set_options")
+
+                note = await check_locations(session)
+                print("ok   list_locations and the Fast Travel To destination: " + note)
 
                 started = time.monotonic()
                 first, second = await asyncio.gather(
