@@ -170,3 +170,17 @@ for (size_t i = 0; i < count; i++){
     process(i);
 }
 ```
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs live in GitHub Issues on the fork `snlemons/Arduino-Source` (never upstream). See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default triage labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root, created when needed. See `docs/agents/domain.md`.
