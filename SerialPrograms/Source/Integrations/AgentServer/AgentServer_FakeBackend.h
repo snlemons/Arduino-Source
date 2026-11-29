@@ -15,9 +15,11 @@
 
 #include <atomic>
 #include <chrono>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 #include "Common/Cpp/Concurrency/Mutex.h"
+#include "Integrations/ProgramTracker.h"
 #include "AgentServer_Backend.h"
 
 namespace PokemonAutomation{
@@ -49,8 +51,48 @@ public:
         return m_programs;
     }
 
+    //  Like the program tracker: refused while the open program isn't
+    //  stopped; a newly opened program starts out stopped.
+    virtual void open_program(const std::string& identifier) override{
+        open_program_calls++;
+        std::lock_guard<Mutex> lg(m_lock);
+        if (m_open && m_open->state != ProgramState::STOPPED){
+            throw AgentToolError(ProgramTracker::program_busy_error(m_open->identifier, m_open->state));
+        }
+        if (m_open && m_open->identifier == identifier){
+            return;
+        }
+        m_open = AgentProgramStatus{identifier, ProgramState::STOPPED, "", current_time()};
+    }
+
+    virtual std::optional<AgentProgramStatus> program_status() const override{
+        std::lock_guard<Mutex> lg(m_lock);
+        return m_open;
+    }
+
+    //  What running the open program would do: change its state (e.g. the
+    //  Start button, or the program finishing) or its stats.
+    void set_program_state(ProgramState state){
+        std::lock_guard<Mutex> lg(m_lock);
+        open_program_or_throw().state = state;
+        m_open->last_state_change = current_time();
+    }
+    void set_program_stats(std::string stats){
+        std::lock_guard<Mutex> lg(m_lock);
+        open_program_or_throw().stats = std::move(stats);
+    }
+
+private:
+    AgentProgramStatus& open_program_or_throw(){
+        if (!m_open){
+            throw std::logic_error("The fake backend has no open program.");
+        }
+        return *m_open;
+    }
+
 public:
     mutable std::atomic<size_t> list_programs_calls{0};
+    std::atomic<size_t> open_program_calls{0};
 
     //  How long each list_programs call takes, to let clients overlap calls.
     std::atomic<std::chrono::milliseconds> list_programs_delay{std::chrono::milliseconds(0)};
@@ -58,6 +100,7 @@ public:
 private:
     mutable Mutex m_lock;
     std::vector<AgentProgramInfo> m_programs;
+    std::optional<AgentProgramStatus> m_open;
 };
 
 

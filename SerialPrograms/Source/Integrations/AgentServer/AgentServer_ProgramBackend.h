@@ -2,9 +2,10 @@
  *
  *  From: https://github.com/PokemonAutomation/
  *
- *  The production AgentBackend: answers from the app's program lists (the same
- *  ones the program selector shows, see AllPanelLists.h). Later tools add the
- *  program tracker (Integrations/ProgramTracker.h) and the main window here.
+ *  The production AgentBackend. Programs are listed from the app's program
+ *  lists (the same ones the program selector shows, see AllPanelLists.h), and
+ *  opened and read through the program tracker (Integrations/ProgramTracker.h),
+ *  which opens them in the main window's program list.
  */
 
 #ifndef PokemonAutomation_AgentServer_ProgramBackend_H
@@ -23,6 +24,8 @@ public:
     ProgramBackend();
 
     virtual std::vector<AgentProgramInfo> list_programs() const override;
+    virtual void open_program(const std::string& identifier) override;
+    virtual std::optional<AgentProgramStatus> program_status() const override;
 
 private:
     //  Built once: the lists only change when the app restarts.
