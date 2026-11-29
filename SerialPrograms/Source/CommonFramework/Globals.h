@@ -46,6 +46,9 @@ enum class ProgramState{
 };
 //  "not_ready", "stopped", "running" or "stopping".
 const char* program_state_name(ProgramState state);
+//  Another program can't be opened while the open one is running or
+//  stopping. Returns the error that says so, or "" if "state" allows it.
+std::string program_busy_error(const std::string& identifier, ProgramState state);
 
 enum class FeedbackType{
     NONE,

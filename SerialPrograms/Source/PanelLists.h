@@ -46,6 +46,10 @@ private:
     std::vector<std::unique_ptr<PanelListDescriptor>> m_lists;
     std::map<std::string, int> m_tab_map;
 
+    //  Program identifier -> index of the list it is in. Filled on the first
+    //  open_program() call.
+    std::map<std::string, size_t> m_program_lists;
+
     QComboBox* m_dropdown;
 
     bool m_locked = false;

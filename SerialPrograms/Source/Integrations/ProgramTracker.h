@@ -12,6 +12,7 @@
 #define PokemonAutomation_ProgramTracker_H
 
 #include <chrono>
+#include <thread>
 #include <vector>
 #include <map>
 #include <memory>
@@ -56,16 +57,13 @@ public:
 
     //  Opens the program's panel as if the user had picked it from the
     //  program list, and waits up to "timeout" for it to open. Refused while
-    //  a program is not stopped. Returns "" on success, otherwise an error.
+    //  a program is running or stopping (program_busy_error()). Returns "" on success, otherwise an error.
     //
-    //  Call from any thread except the GUI thread: the panel is opened on the
-    //  GUI thread, and this waits for it. The wait ends early, with an error,
-    //  if the program list goes away (the app is closing).
+    //  Call from any thread except the GUI thread (where it fails at once):
+    //  the panel is opened on the GUI thread, and this waits for it. The wait
+    //  ends early, with an error, if the program list goes away (the app is
+    //  closing).
     std::string open_program(const std::string& identifier, std::chrono::milliseconds timeout);
-
-    //  The error open_program() returns while "identifier" is in "state"
-    //  (anything but STOPPED).
-    static std::string program_busy_error(const std::string& identifier, ProgramState state);
 
 
 public:
@@ -121,7 +119,8 @@ private:
     //  GUI thread: runs an open_program() request.
     void run_open_request(OpenRequest& request, const std::string& identifier);
 
-    //  Under m_lock. "" if no program is busy, else program_busy_error().
+    //  Under m_lock. The program_busy_error() of the first busy program, or
+    //  "" if none is busy.
     std::string busy_program_error();
 
 
@@ -155,6 +154,7 @@ private:
     std::map<uint64_t, std::pair<TrackableConsole*, uint64_t>> m_consoles;
 
     TrackableProgramList* m_program_list = nullptr;
+    std::thread::id m_gui_thread;   //  the thread that set m_program_list
     ConditionVariable m_open_cv;   //  an open request finished, or the program list changed
 };
 

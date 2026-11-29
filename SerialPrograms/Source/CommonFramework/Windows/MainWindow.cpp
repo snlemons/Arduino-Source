@@ -15,7 +15,7 @@
 #include <QLabel>
 #include <QPushButton>
 #include <QMessageBox>
-#include <QApplication>
+#include <QThread>
 #include "Common/Cpp/ScopeExit.h"
 #include "Common/Cpp/Exceptions.h"
 #include "Common/Cpp/Logging/MultiOutputLogger.h"
@@ -24,6 +24,7 @@
 #include "Common/Cpp/CpuId/CpuId.h"
 #include "Common/Cpp/ColoredText.h"
 #include "Common/Qt/CollapsibleGroupBox.h"
+#include "Common/Qt/EventDepthApplication.h"
 #include "Common/Qt/UiStateQtWidget.h"
 #include "PanelLists.h"
 #include "CommonFramework/Globals.h"
@@ -452,11 +453,14 @@ void MainWindow::post_to_gui_thread(std::function<void()> task){
     QMetaObject::invokeMethod(this, std::move(task), Qt::QueuedConnection);
 }
 std::string MainWindow::open_program(const std::string& identifier){
-    //  A dialog box or menu runs its own event loop, so the panel its code
-    //  is acting on may be on the stack. Replacing that panel now would pull
-    //  it out from under that code.
-    if (QApplication::activeModalWidget() != nullptr || QApplication::activePopupWidget() != nullptr){
-        return "a dialog box or menu is open in SerialPrograms; close it first";
+    //  Only open from the app's main event loop, with nothing else of the
+    //  app's on the stack. A dialog box, a menu, a native file dialog or a
+    //  processEvents() call runs a nested event loop from inside some code,
+    //  and that code may be using the panel that opening would replace.
+    //  loopLevel() counts the QEventLoops; event_depth() also counts nested
+    //  loops that aren't QEventLoops (native dialogs, processEvents()).
+    if (QThread::currentThread()->loopLevel() != 1 || EventDepthApplication::event_depth() != 1){
+        return "SerialPrograms is busy: a dialog box or menu may be open; close it and try again";
     }
     std::string error = m_program_list->open_program(identifier);
     if (!error.empty()){

@@ -126,21 +126,28 @@ std::string ProgramSelect::open_program(const std::string& identifier){
     if (m_locked){
         return "the program list is locked while a program runs";
     }
-    for (size_t index = 0; index < m_lists.size(); index++){
-        const PanelListDescriptor& list = *m_lists[index];
-        for (const PanelEntry& entry : list.make_panels()){
-            if (entry.descriptor == nullptr || entry.descriptor->identifier() != identifier){
-                continue;
+    if (m_program_lists.empty()){
+        for (size_t index = 0; index < m_lists.size(); index++){
+            for (const PanelEntry& entry : m_lists[index]->make_panels()){
+                if (entry.descriptor != nullptr){
+                    m_program_lists.emplace(entry.descriptor->identifier(), index);
+                }
             }
-            if (!list.enabled()){
-                return "program '" + identifier + "' is in the program list '" + list.name() + "', which is disabled";
-            }
-            change_list((int)index);
-            m_active_list->set_panel(entry.display_name);
-            return "";
         }
     }
-    return "unknown program identifier '" + identifier + "'";
+    auto iter = m_program_lists.find(identifier);
+    if (iter == m_program_lists.end()){
+        return "unknown program identifier '" + identifier + "'";
+    }
+    const PanelListDescriptor& list = *m_lists[iter->second];
+    if (!list.enabled()){
+        return "program '" + identifier + "' is in the program list '" + list.name() + "', which is disabled";
+    }
+    change_list((int)iter->second);
+    if (!m_active_list->set_panel_by_identifier(identifier)){
+        return "unknown program identifier '" + identifier + "'";
+    }
+    return "";
 }
 
 void ProgramSelect::change_list(int index){

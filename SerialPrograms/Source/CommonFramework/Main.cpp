@@ -17,6 +17,7 @@
 #include "Common/Cpp/Exceptions.h"
 #include "Common/Cpp/ImageResolution.h"
 #include "Common/Cpp/ScopeExit.h"
+#include "Common/Qt/EventDepthApplication.h"
 #include "Common/Qt/GlobalThreadPoolsQt.h"
 #include "StaticRegistration.h"
 #include "CommonFramework/GlobalAutoPaths.h"
@@ -95,11 +96,13 @@ FileLogger& global_file_logger(){
 int run_program(int argc, char *argv[]){
 //    qputenv("QT_RHI_BACKEND", "opengl");
 
+    //  EventDepthApplication: lets the agent API's open_program tell when the
+    //  GUI thread is inside a dialog box or another nested event loop.
 #if defined(__APPLE__)
     Filesystem::set_startup_profile(argc, argv);
-    QApplication application(argc, argv);
+    EventDepthApplication application(argc, argv);
 #else
-    QApplication application(argc, argv);
+    EventDepthApplication application(argc, argv);
 #endif
 
 #ifdef PA_DPP

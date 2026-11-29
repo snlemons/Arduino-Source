@@ -198,19 +198,12 @@ struct ProgramTracker::OpenRequest{
     std::string error;
 };
 
-std::string ProgramTracker::program_busy_error(const std::string& identifier, ProgramState state){
-    std::string error = "program '" + identifier + "' is " + program_state_name(state);
-    if (state == ProgramState::RUNNING){
-        return error + "; stop it first";
-    }
-    return error + "; wait until it has stopped";
-}
 std::string ProgramTracker::busy_program_error(){
     for (const auto& item : m_programs){
         const TrackableProgram& program = item.second->program;
-        ProgramState state = program.current_state();
-        if (state != ProgramState::STOPPED){
-            return program_busy_error(program.identifier(), state);
+        std::string error = program_busy_error(program.identifier(), program.current_state());
+        if (!error.empty()){
+            return error;
         }
     }
     return "";
@@ -232,6 +225,10 @@ std::string ProgramTracker::wait_for_open_program(const std::string& identifier,
     std::unique_lock<Mutex> lg(m_lock);
     if (m_program_list == nullptr){
         return "programs can't be opened now: the program list isn't shown (SerialPrograms is starting or closing)";
+    }
+    if (std::this_thread::get_id() == m_gui_thread){
+        //  Waiting here would hold up the GUI thread, which opens the program.
+        return "open_program() can't be called on the GUI thread";
     }
     std::string error = busy_program_error();
     if (!error.empty()){
@@ -291,6 +288,7 @@ void ProgramTracker::set_program_list(TrackableProgramList* program_list){
     {
         std::lock_guard<Mutex> lg(m_lock);
         m_program_list = program_list;
+        m_gui_thread = program_list == nullptr ? std::thread::id() : std::this_thread::get_id();
     }
     m_open_cv.notify_all();
 }
