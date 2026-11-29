@@ -127,6 +127,10 @@ asked again and replaced. Entries are re-validated (contract and slugs)
 when read, so a damaged or edited file, or one naming a slug PA no longer
 lists, is treated as a miss. Rejected replies are never cached.
 
+If the question names a form, every candidate's `form` must match it
+(case-insensitive); a candidate without a form, or with another one,
+rejects the answer. Without a form in the question, any form is accepted.
+
 **If the location list can't be read** (PA's agent API is down) and there
 is a fresh cache entry, the cached answer is returned with
 `"slugs_rechecked": false`: its slugs were checked when it was stored, but
@@ -170,10 +174,12 @@ the tool result's structured content is
 {"locations": [{"slug": "vert-pokemon-center", "display_name": "Vert Pokémon Center"}]}
 ```
 
-with the same JSON also given as the text content. Nothing else is
-accepted: no extra keys, slugs in the contract's slug format, display
-names in the contract's name format (at most 60 characters), no duplicate
-slugs. The bridge reads the structured content.
+with the same JSON also given as the text content. The bridge reads only
+the structured content and checks that it is exactly this object: the only
+top-level key is `locations`, a non-empty list (at most 500 entries) of
+objects whose only keys are `slug` (in the contract's slug format) and
+`display_name` (in the contract's name format, at most 60 characters),
+with no duplicate slugs. The text content is not read or checked.
 
 The slugs and display names are listed in the prompt so the web agent picks
 from them.

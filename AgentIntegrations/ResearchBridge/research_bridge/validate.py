@@ -141,29 +141,37 @@ def validate_reply(reply: object, question: Question, known_slugs: Iterable[str]
     try:
         answer = Answer.model_validate_json(text, strict=True)
     except ValidationError as exc:
-        reasons = []
-        for error in exc.errors(include_url=False, include_input=False):
-            reason = _reason(error)
-            if reason not in reasons:
-                reasons.append(reason)
-            if len(reasons) >= MAX_REASONS:
-                break
-        return Rejected(reasons)
+        return Rejected(_capped(_reason(e) for e in exc.errors(include_url=False, include_input=False)))
 
     return check_answer(answer, question, known_slugs)
 
 
 def check_answer(answer: Answer, question: Question, known_slugs: Iterable[str]) -> Result:
     """Checks that need more than the contract: every candidate is the
-    species that was asked about, and every travel_spot is a known slug."""
+    species (and, if the question names one, the form) that was asked
+    about, and every travel_spot is a known slug. Case-insensitive."""
     reasons = []
     slugs = set(known_slugs)
-    wanted = question.species.casefold()
+    wanted_species = question.species.casefold()
+    wanted_form = question.form.casefold() if question.form else None
     for i, candidate in enumerate(answer.candidates):
-        if candidate.species.casefold() != wanted:
+        if candidate.species.casefold() != wanted_species:
             reasons.append(f"candidates[{i}].species: does not match the species that was asked about")
+        if wanted_form is not None and (candidate.form or "").casefold() != wanted_form:
+            reasons.append(f"candidates[{i}].form: does not match the form that was asked about")
         if candidate.travel_spot not in slugs:
             reasons.append(f"candidates[{i}].travel_spot: not a known fast-travel location")
     if reasons:
-        return Rejected(reasons[:MAX_REASONS])
+        return Rejected(_capped(reasons))
     return Accepted(answer)
+
+
+def _capped(reasons: Iterable[str]) -> list[str]:
+    """Remove duplicates (keeping order) and keep at most MAX_REASONS."""
+    out: list[str] = []
+    for reason in reasons:
+        if reason not in out:
+            out.append(reason)
+            if len(out) >= MAX_REASONS:
+                break
+    return out

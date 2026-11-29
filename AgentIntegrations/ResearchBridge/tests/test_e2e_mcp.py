@@ -65,6 +65,7 @@ async def test_research_tool_over_stdio(tmp_path):
         async with Client(params, mode="legacy", read_timeout_seconds=STDIO_TIMEOUT_S) as client:
             tools = await client.list_tools()
             assert [t.name for t in tools.tools] == ["research"]
+            assert "slugs_rechecked is false, tell the user" in tools.tools[0].description
             schema = tools.tools[0].input_schema
             assert set(schema["properties"]) == {"species", "form"}
             assert schema["required"] == ["species"]

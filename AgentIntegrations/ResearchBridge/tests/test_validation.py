@@ -75,6 +75,14 @@ CASES = [
 ]
 
 
+# Questions with a form: (fixture, form asked about, expected status, reason).
+FORM_CASES = [
+    ("form_matches_case_insensitive.json", "Partner Cap", ACCEPT, None),
+    ("form_mismatch.json", "Partner Cap", REJECT, "candidates[1].form: does not match the form that was asked about"),
+    ("form_missing.json", "Partner Cap", REJECT, "candidates[0].form: does not match the form that was asked about"),
+]
+
+
 def _strip_fence(text: str) -> str:
     text = text.strip()
     if text.startswith("```"):
@@ -84,7 +92,7 @@ def _strip_fence(text: str) -> str:
 
 def test_every_fixture_is_in_the_table():
     on_disk = {p.name for p in REPLIES.iterdir()}
-    in_table = {name for name, _, _ in CASES}
+    in_table = {name for name, _, _ in CASES} | {name for name, _, _, _ in FORM_CASES}
     assert on_disk == in_table
 
 
@@ -117,6 +125,26 @@ async def test_fixture_reply(make_bridge, fixture, expected, reason):
         # Rejected replies are not cached: asking again asks the web agent again.
         await bridge.research("Pikachu")
         assert len(agent.calls) == 2
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("fixture,form,expected,reason", FORM_CASES, ids=[c[0] for c in FORM_CASES])
+async def test_form_must_match_when_asked(make_bridge, fixture, form, expected, reason):
+    raw = read_reply(fixture)
+    result = await make_bridge(FakeWebAgent(raw)).research("Pikachu", form)
+    assert result["status"] == expected
+    if expected == ACCEPT:
+        assert result["answer"] == json.loads(raw)
+    else:
+        assert any(reason in r for r in result["reasons"]), result["reasons"]
+        assert CANARY.lower() not in json.dumps(result).lower()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("fixture", ["form_mismatch.json", "form_missing.json", "form_matches_case_insensitive.json"])
+async def test_any_form_is_accepted_when_none_was_asked(make_bridge, fixture):
+    result = await make_bridge(FakeWebAgent(read_reply(fixture))).research("Pikachu")
+    assert result["status"] == ACCEPT
 
 
 @pytest.mark.anyio

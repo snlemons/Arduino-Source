@@ -16,7 +16,7 @@ async def test_chat_completions_client_sends_key_and_returns_content():
     seen: list = []
     reply = read_reply("valid_no_candidates.json")
     with ServerThread(fake_chat_completions_app(reply, TEST_KEY, seen)) as server:
-        agent = ChatCompletionsWebAgent(server.base_url + "/v1", "web-model", TEST_KEY, timeout_s=10)
+        agent = ChatCompletionsWebAgent(server.base_url + "/v1", "web-model", TEST_KEY, 10, False)
         assert await agent.ask("sys", "user") == reply
     assert seen[0]["authorization"] == f"Bearer {TEST_KEY}"
     assert seen[0]["body"]["model"] == "web-model"
@@ -35,7 +35,7 @@ async def test_chat_completions_client_sends_key_and_returns_content():
 )
 async def test_chat_completions_errors_do_not_include_the_body(mode, key, message):
     with ServerThread(fake_chat_completions_app(mode, TEST_KEY, [])) as server:
-        agent = ChatCompletionsWebAgent(server.base_url + "/v1", "web-model", key, timeout_s=10)
+        agent = ChatCompletionsWebAgent(server.base_url + "/v1", "web-model", key, 10, False)
         with pytest.raises(WebAgentError) as info:
             await agent.ask("sys", "user")
     assert str(info.value) == message
@@ -46,7 +46,7 @@ async def test_chat_completions_errors_do_not_include_the_body(mode, key, messag
 async def test_unreachable_web_agent():
     from conftest import free_port
 
-    agent = ChatCompletionsWebAgent(f"http://127.0.0.1:{free_port()}/v1", "m", TEST_KEY, timeout_s=5)
+    agent = ChatCompletionsWebAgent(f"http://127.0.0.1:{free_port()}/v1", "m", TEST_KEY, 5, False)
     with pytest.raises(WebAgentError, match="could not reach the web agent"):
         await agent.ask("sys", "user")
 
