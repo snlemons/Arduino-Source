@@ -5,6 +5,7 @@
  */
 
 #include <exception>
+#include "Common/Cpp/CancellableScope.h"
 #include "Common/Cpp/Exceptions.h"
 #include "Common/Cpp/Json/JsonObject.h"
 #include "Common/Cpp/Json/JsonValue.h"
@@ -239,6 +240,35 @@ std::string ProgramTracker::run_on_program(
     if (program_error != nullptr){
         *program_error = std::move(error);
     }
+    return "";
+}
+std::string ProgramTracker::run_on_console(uint64_t console_id, const std::function<void(TrackableConsole&, Cancellable&)>& function){
+    std::string header = make_header("run_on_console", console_id);
+    CancellableHolder<CancellableScope> scope;
+    TrackableConsole* console;
+    std::multimap<uint64_t, Cancellable*>::iterator run;
+    {
+        std::lock_guard<Mutex> lg(m_lock);
+        std::string error;
+        console = get_console(error, header, console_id);
+        if (console == nullptr){
+            return error;
+        }
+        //  Until this entry is gone, remove_console() waits: the console
+        //  stays alive.
+        run = m_console_runs.emplace(console_id, &scope);
+    }
+    ScopeExit release([&]{
+        {
+            std::lock_guard<Mutex> lg(m_lock);
+            m_console_runs.erase(run);
+        }
+        m_users_cv.notify_all();
+    });
+
+    //  Without m_lock: "function" may queue controller commands, and the
+    //  tracker must stay usable meanwhile.
+    function(*console, scope);
     return "";
 }
 
@@ -644,24 +674,40 @@ uint64_t ProgramTracker::add_console(uint64_t program_id, TrackableConsole& cons
     return m_console_instance_counter;
 }
 void ProgramTracker::remove_console(uint64_t console_id){
-    std::lock_guard<Mutex> lg(m_lock);
+    std::unique_lock<Mutex> lg(m_lock);
     auto iter0 = m_consoles.find(console_id);
     if (iter0 == m_consoles.end()){
         return;
     }
     uint64_t program_id = iter0->second.second;
-    m_consoles.erase(iter0);
+    m_consoles.erase(iter0);    //  no new run_on_console() calls on it
     auto iter1 = m_programs.find(program_id);
-    if (iter1 == m_programs.end()){
-        return;
-    }
-    std::vector<uint64_t>& consoles = iter1->second->console_ids;
-    for (auto iter = consoles.begin(); iter != consoles.end(); ++iter){
-        if (*iter == console_id){
-            consoles.erase(iter);
-            break;
+    if (iter1 != m_programs.end()){
+        std::vector<uint64_t>& consoles = iter1->second->console_ids;
+        for (auto iter = consoles.begin(); iter != consoles.end(); ++iter){
+            if (*iter == console_id){
+                consoles.erase(iter);
+                break;
+            }
         }
     }
+
+    //  Stop the run_on_console() calls on it, and wait for them: the
+    //  console is destroyed after this returns.
+    //
+    //  cancel() runs the Cancellable's listeners with m_lock held: here, a
+    //  controller command waiting in PABotBase2's CommandQueueManager, whose
+    //  listener takes that queue's lock to wake it. That is safe: the order is
+    //  always m_lock, then the Cancellable's spinlock, then the queue's lock,
+    //  and nothing holding the queue's lock or the Cancellable's spinlock takes
+    //  m_lock.
+    auto runs = m_console_runs.equal_range(console_id);
+    for (auto iter = runs.first; iter != runs.second; ++iter){
+        iter->second->cancel(nullptr);
+    }
+    m_users_cv.wait(lg, [&]{
+        return m_console_runs.count(console_id) == 0;
+    });
 }
 std::optional<uint64_t> ProgramTracker::add_console(std::optional<uint64_t> program_id, TrackableConsole& console){
     if (!program_id.has_value()){

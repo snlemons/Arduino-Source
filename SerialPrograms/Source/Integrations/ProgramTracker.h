@@ -29,6 +29,7 @@
 namespace PokemonAutomation{
 
 class ImageRGB32;
+class Cancellable;
 class VideoFeed;
 class AudioFeed;
 
@@ -113,6 +114,22 @@ public:
         std::string& identifier, JsonValue& options,
         std::chrono::milliseconds timeout
     );
+
+
+    //  Runs "function" on the console, on this thread, without the
+    //  tracker's lock. The console is kept meanwhile: removing it (its
+    //  ConsoleSystemSession's destructor, e.g. its panel closing, or a
+    //  multi-console program changing its number of consoles) first cancels
+    //  "function"'s Cancellable, then waits for "function" to return. So
+    //  pass that Cancellable to whatever may block (e.g. a controller
+    //  command), which then stops waiting: e.g. a command waiting for a free
+    //  slot in the controller's queue. A command still waiting for the
+    //  controller's issue lock, which another command may hold (a keyboard or
+    //  Discord command stuck on the full queue of a controller that doesn't
+    //  answer), waits for that command first: then removing the console
+    //  takes as long as tearing that controller down already does. Returns ""
+    //  if it ran, otherwise the tracker's error (e.g. no such console).
+    std::string run_on_console(uint64_t console_id, const std::function<void(TrackableConsole&, Cancellable&)>& function);
 
 
 public:
@@ -278,12 +295,13 @@ private:
     uint64_t m_console_instance_counter = 0;
     std::map<uint64_t, std::unique_ptr<ProgramData>> m_programs;
     std::map<uint64_t, std::pair<TrackableConsole*, uint64_t>> m_consoles;
+    std::multimap<uint64_t, Cancellable*> m_console_runs;   //  run_on_console() calls, by console id
 
     TrackableProgramList* m_program_list = nullptr;
     std::thread::id m_gui_thread;   //  the thread that set m_program_list
     ConditionVariable m_gui_task_cv;    //  a GUI task finished, or the program list changed
 
-    ConditionVariable m_users_cv;  //  a ProgramData's "users" went down
+    ConditionVariable m_users_cv;  //  a ProgramData's "users" went down, or a run_on_console() call ended
 
     ListenerSet<StateListener> m_state_listeners;
 };
