@@ -50,14 +50,6 @@ std::string utc_time_string(WallClock time){
     return std::format("{:%Y-%m-%dT%H:%M:%SZ}", std::chrono::floor<std::chrono::milliseconds>(time));
 }
 
-AgentProgramStatus open_program_status(const AgentBackend& backend){
-    std::optional<AgentProgramStatus> status = backend.program_status();
-    if (!status){
-        throw AgentToolError(NO_OPEN_PROGRAM_ERROR);
-    }
-    return std::move(*status);
-}
-
 const char* stop_reason_name(ProgramStopReason reason){
     switch (reason){
     case ProgramStopReason::FINISHED:
@@ -125,7 +117,7 @@ McpToolResult start_stop_result(const AgentBackend& backend, const std::string& 
 
 McpToolResult tool_start_program(AgentBackend& backend, const json&){
     AgentProgramStatus status = open_program_status(backend);
-    const std::string program = "program '" + status.identifier + "'";
+    const std::string program = program_name(status.identifier);
     switch (status.state){
     case ProgramState::RUNNING:
         return start_stop_result(backend, program + " is already running; nothing changed");
@@ -149,7 +141,7 @@ McpToolResult tool_start_program(AgentBackend& backend, const json&){
 
 McpToolResult tool_stop_program(AgentBackend& backend, const json&){
     AgentProgramStatus status = open_program_status(backend);
-    const std::string program = "program '" + status.identifier + "'";
+    const std::string program = program_name(status.identifier);
     switch (status.state){
     case ProgramState::STOPPED:
     case ProgramState::NOT_READY:
@@ -204,10 +196,7 @@ McpToolResult tool_wait_for_program(AgentBackend& backend, const json& arguments
             since, std::chrono::ceil<std::chrono::milliseconds>(left)
         );
         if (wait == StateChangeSignal::WaitResult::CANCELLED){
-            throw AgentToolError(
-                "the agent API is shutting down (SerialPrograms is closing, or the user turned the API off); "
-                "when you can connect again, call program_status"
-            );
+            throw AgentToolError(SHUTTING_DOWN_ERROR);
         }
         if (wait == StateChangeSignal::WaitResult::TIMED_OUT){
             break;

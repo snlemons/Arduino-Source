@@ -29,4 +29,7 @@ std::string pack_bit_vector_to_base64(const std::vector<bool> &vec);
 
 std::vector<bool> unpack_bit_vector_from_base64(const std::string &b64, size_t original_size);
 
+// Base64 of the bytes in `in`, with padding.
+std::string base64_encode(const std::string &in);
+
 #endif

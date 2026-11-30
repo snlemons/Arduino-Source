@@ -16,11 +16,11 @@ bool is_base64(unsigned char c){
   return (isalnum(c) || (c == '+') || (c == '/'));
 }
 
-bool base64_encode(std::string &out, const std::string &in){
+std::string base64_encode(const std::string &in){
   int i = 0, j = 0;
   unsigned char char_array_3[3];
   unsigned char char_array_4[4];
-  out.clear();
+  std::string out;
 
   for (auto c : in){
     char_array_3[i++] = c;
@@ -55,7 +55,7 @@ bool base64_encode(std::string &out, const std::string &in){
       out += '=';
   }
 
-  return true;
+  return out;
 }
 
 bool base64_decode(std::string &out, const std::string &in){
@@ -138,9 +138,7 @@ std::vector<bool> unpack_bits_from_string(const std::string &packed,
 
 std::string pack_bit_vector_to_base64(const std::vector<bool> &vec){
   std::string packed = pack_bits_to_string(vec);
-  std::string b64;
-  base64_encode(b64, packed);
-  return b64;
+  return base64_encode(packed);
 }
 
 std::vector<bool> unpack_bit_vector_from_base64(const std::string &b64,

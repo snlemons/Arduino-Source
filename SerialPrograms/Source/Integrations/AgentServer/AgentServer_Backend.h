@@ -58,6 +58,16 @@ public:
 inline const std::string PROGRAM_CHANGED_ERROR =
     "the open program changed meanwhile (the user closed it or opened another); call program_status, then try again";
 
+//  How tools name a program in their messages.
+inline std::string program_name(const std::string& identifier){
+    return "program '" + identifier + "'";
+}
+
+//  The error when a tool's wait ends because the service is stopping.
+inline const std::string SHUTTING_DOWN_ERROR =
+    "the agent API is shutting down (SerialPrograms is closing, or the user turned the API off); "
+    "when you can connect again, call program_status";
+
 
 //  One program in the app's program lists.
 struct AgentProgramInfo{
@@ -150,6 +160,16 @@ public:
     //  be made in time.
     virtual AgentProgramOptions set_options(const JsonObject& changes) = 0;
 };
+
+
+//  The open program's status. Throws NO_OPEN_PROGRAM_ERROR if none is open.
+inline AgentProgramStatus open_program_status(const AgentBackend& backend){
+    std::optional<AgentProgramStatus> status = backend.program_status();
+    if (!status){
+        throw AgentToolError(NO_OPEN_PROGRAM_ERROR);
+    }
+    return std::move(*status);
+}
 
 
 
