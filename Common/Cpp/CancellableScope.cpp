@@ -35,6 +35,9 @@ struct Cancellable::Data{
 
 void Cancellable::add_cancel_listener(CancelListener& listener){
     m_impl->m_listeners.add(listener);
+    //  Pairs with the fence in cancel(): see add_cancel_listener() in the
+    //  header.
+    std::atomic_thread_fence(std::memory_order_seq_cst);
 }
 void Cancellable::remove_cancel_listener(CancelListener& listener) noexcept{
     m_impl->m_listeners.remove(listener);
@@ -77,6 +80,9 @@ bool Cancellable::cancel(std::exception_ptr reason) noexcept{
 //    if (data.cancelled.exchange(true, std::memory_order_relaxed)){
 //        return true;
 //    }
+    //  Between storing "cancelled" and checking for listeners: pairs with
+    //  the fence in add_cancel_listener().
+    std::atomic_thread_fence(std::memory_order_seq_cst);
     if (!m_impl->m_listeners.empty()){
         m_impl->m_listeners.run_method(
             &CancelListener::on_cancellable_cancel,
