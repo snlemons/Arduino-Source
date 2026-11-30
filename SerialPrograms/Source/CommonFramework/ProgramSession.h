@@ -114,11 +114,14 @@ public:
     //  Returns empty string on success. Otherwise returns error string.
     //  Note that these are asynchronous and will return before they are finished.
 
-    std::string start_program();    //  Returns before the program is fully started up.
+    //  Returns before the program is fully started up. "check", if not
+    //  empty, is made under the program's lock with its options, after its
+    //  own validity check (see PreStartCheck).
+    std::string start_program(const PreStartCheck& check = nullptr);
     std::string stop_program();     //  Returns before the program is completely stopped.
 
     //  Temporary
-    virtual std::string async_start() override{ return start_program(); }
+    virtual std::string async_start(const PreStartCheck& check) override{ return start_program(check); }
     virtual std::string async_stop() override{ return stop_program(); }
 
 

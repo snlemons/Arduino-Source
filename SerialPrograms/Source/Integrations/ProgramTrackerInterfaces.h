@@ -54,6 +54,17 @@ struct ProgramStop{
     WallClock time;         //  When it stopped. Set when the run ends.
 };
 
+//  A check a program makes just before it starts, under the lock that its
+//  option changes through TrackableProgram::set_options() take too, with
+//  its options as current_options() gives them: returns "" to let it start,
+//  otherwise why it mustn't (which async_start() then returns). It runs on
+//  the thread that asked for the start, holding the program's lock: it must
+//  only look at "options" and return quickly, and must not call the program
+//  or the program tracker (the program changes its state under that lock,
+//  which takes the tracker's lock).
+using PreStartCheck = std::function<std::string(const JsonValue& options)>;
+
+
 class TrackableProgram{
 public:
     //  Told whenever the program's state changes, on the thread that changed
@@ -75,7 +86,8 @@ public:
     virtual std::optional<ProgramStop> last_stop() const = 0;
 
     //  Return "" on success, otherwise why it didn't start or stop.
-    virtual std::string async_start() = 0;
+    //  "check", if not empty, is made before starting (see PreStartCheck).
+    virtual std::string async_start(const PreStartCheck& check) = 0;
     virtual std::string async_stop() = 0;
 
     //  GUI thread only, where the program can't be closed meanwhile. The
@@ -104,6 +116,9 @@ extern const std::string NESTED_EVENT_LOOP_ERROR;
 
 //  The error for a request about the open program while none is open.
 extern const std::string NO_OPEN_PROGRAM_ERROR;
+
+//  The error for a request about a program that is no longer the open one.
+extern const std::string OPEN_PROGRAM_CHANGED_ERROR;
 
 
 //  The program list the user opens programs from (the main window).

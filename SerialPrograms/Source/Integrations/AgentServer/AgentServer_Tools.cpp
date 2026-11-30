@@ -14,6 +14,8 @@
 #include "VideoGames/PokemonLZA/Resources/PokemonLZA_TravelSpotNames.h"
 #include "AgentServer_Backend.h"
 #include "AgentServer_ConsoleTools.h"
+#include "AgentServer_BoxCatalogue.h"
+#include "AgentServer_OptionRules.h"
 #include "AgentServer_Tools.h"
 
 namespace PokemonAutomation{
@@ -132,9 +134,33 @@ McpToolResult tool_start_program(AgentBackend& backend, const json&){
     //  Refused while the agent's direct inputs are being sent, and keeps new
     //  ones from beginning while the program starts.
     AgentInputControl::ProgramStart start(backend.input_control());
+
+    //  The program checks its options against the rules for agents
+    //  (AgentServer_OptionRules.h) as it starts, under the lock its option
+    //  changes take, so no change can come between the check and the start.
+    //  The check's answer comes back as the start's error; "refused" tells
+    //  it apart from the program's own.
+    PreStartCheck check;
+    bool refused = false;
+    if (has_agent_option_rules(status.identifier)){
+        check = [&](const JsonValue& options){
+            std::string problems;
+            for (const std::string& problem : agent_options_problems(status.identifier, to_nlohmann(options))){
+                problems += "\n- " + problem;
+            }
+            refused = !problems.empty();
+            return problems;
+        };
+    }
     try{
-        backend.start_program(status.program_id);
+        backend.start_program(status.program_id, check);
     }catch (const AgentToolError& e){
+        if (refused){
+            throw AgentToolError(program + " wasn't started:" + e.what());
+        }
+        if (e.what() == PROGRAM_CHANGED_ERROR){
+            throw;
+        }
         throw AgentToolError(
             program + " didn't start: \"" + e.what() + "\". "
             "Check its options and its console setup; if you can't fix what this names, ask the user."
@@ -238,7 +264,23 @@ McpToolResult tool_get_options(AgentBackend& backend, const json&){
 
 McpToolResult tool_set_options(AgentBackend& backend, const json& arguments){
     const json& changes = arguments["options"];
-    AgentProgramOptions now = backend.set_options(from_nlohmann(changes).to_object_throw());
+
+    //  Checked against the rules for agents of the program they are for
+    //  (AgentServer_OptionRules.h); the backend refuses them if another
+    //  program is open by the time they would be made.
+    const std::string identifier = open_program_status(backend).identifier;
+    std::vector<std::string> problems;
+    for (auto iter = changes.begin(); iter != changes.end(); ++iter){
+        std::string problem = agent_option_problem(identifier, iter.key(), iter.value());
+        if (!problem.empty()){
+            problems.emplace_back(std::move(problem));
+        }
+    }
+    if (!problems.empty()){
+        throw rejected_options_error(problems);
+    }
+
+    AgentProgramOptions now = backend.set_options(identifier, from_nlohmann(changes).to_object_throw());
 
     //  The named options as they are now.
     json all = to_nlohmann(now.options);
@@ -269,6 +311,21 @@ McpToolResult tool_list_locations(AgentBackend&, const json&){
 }
 
 
+McpToolResult tool_read_box_catalogue(AgentBackend& backend, const json& arguments){
+    const std::string basename = arguments["basename"].get<std::string>();
+    const std::string file_name = box_catalogue_file_name(basename);
+    std::optional<std::string> text = backend.read_output_file(file_name);
+    if (!text){
+        throw AgentToolError(
+            "there is no Box Sorter catalogue \"" + basename + "\" (" + file_name + ") in SerialPrograms' output folder. "
+            "Write one with a Box Sorter dry run: " + box_sorter_dry_run_steps(basename) +
+            "; then call read_box_catalogue again"
+        );
+    }
+    return McpToolResult::json_object(box_catalogue_result(file_name, *text));
+}
+
+
 const std::map<std::string, ToolFunction>& tool_table(){
     static const std::map<std::string, ToolFunction> table{
         {"list_programs", tool_list_programs},
@@ -289,6 +346,7 @@ const std::map<std::string, ToolFunction>& tool_table(){
         {"run_inputs", tool_run_inputs},
         {"cancel_all_commands_blocking", tool_cancel_all_commands_blocking},
         {"get_logs", tool_get_logs},
+        {"read_box_catalogue", tool_read_box_catalogue},
     };
     return table;
 }

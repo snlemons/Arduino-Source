@@ -985,6 +985,8 @@ file(GLOB LIBRARY_SOURCES
     Source/Integrations/AgentServer/AgentServer_Backend.h
     Source/Integrations/AgentServer/AgentServer_ConsoleTools.cpp
     Source/Integrations/AgentServer/AgentServer_ConsoleTools.h
+    Source/Integrations/AgentServer/AgentServer_BoxCatalogue.cpp
+    Source/Integrations/AgentServer/AgentServer_BoxCatalogue.h
     Source/Integrations/AgentServer/AgentServer_Defaults.h
     Source/Integrations/AgentServer/AgentServer_FakeBackend.h
     Source/Integrations/AgentServer/AgentServer_InputControl.cpp
@@ -993,6 +995,8 @@ file(GLOB LIBRARY_SOURCES
     Source/Integrations/AgentServer/AgentServer_InputSteps.h
     Source/Integrations/AgentServer/AgentServer_McpServer.cpp
     Source/Integrations/AgentServer/AgentServer_McpServer.h
+    Source/Integrations/AgentServer/AgentServer_OptionRules.cpp
+    Source/Integrations/AgentServer/AgentServer_OptionRules.h
     Source/Integrations/AgentServer/AgentServer_ProgramBackend.cpp
     Source/Integrations/AgentServer/AgentServer_ProgramBackend.h
     Source/Integrations/AgentServer/AgentServer_RandomHex.cpp

@@ -195,9 +195,9 @@ std::string ProgramTracker::reset_controller(uint64_t console_id, uint64_t contr
     error = controller->reset(false);
     return error.empty() ? "Controller was reset." : error;
 }
-std::string ProgramTracker::start_program(uint64_t program_id, std::string* program_error){
-    return run_on_program("start_program", program_id, program_error, [](TrackableProgram& program){
-        return program.async_start();
+std::string ProgramTracker::start_program(uint64_t program_id, std::string* program_error, const PreStartCheck& check){
+    return run_on_program("start_program", program_id, program_error, [&](TrackableProgram& program){
+        return program.async_start(check);
     });
 }
 std::string ProgramTracker::stop_program(uint64_t program_id, std::string* program_error){
@@ -286,6 +286,9 @@ const std::string NESTED_EVENT_LOOP_ERROR =
     "a modal dialog box or other nested event loop is open in SerialPrograms; ask the user to close it, then try again";
 
 const std::string NO_OPEN_PROGRAM_ERROR = "no program is open; open one with open_program";
+
+const std::string OPEN_PROGRAM_CHANGED_ERROR =
+    "the open program changed meanwhile (the user closed it or opened another); call program_status, then try again";
 
 std::string program_busy_error(const std::string& identifier, ProgramState state){
     switch (state){
@@ -499,6 +502,7 @@ std::string ProgramTracker::get_options(std::string& identifier, JsonValue& opti
 }
 
 std::string ProgramTracker::set_options(
+    const std::string& open_identifier,
     const JsonObject& changes,
     std::vector<std::string>& errors,
     std::string& identifier, JsonValue& options,
@@ -509,7 +513,7 @@ std::string ProgramTracker::set_options(
         names += names.empty() ? item.first : ", " + item.first;
     }
     std::string header = "set_options(" + names + ")";
-    std::string error = wait_for_set_options(changes, errors, identifier, options, timeout);
+    std::string error = wait_for_set_options(open_identifier, changes, errors, identifier, options, timeout);
     if (!error.empty()){
         global_logger_tagged().log("ProgramTracker::" + header + ": " + error, COLOR_RED);
     }else if (!errors.empty()){
@@ -524,6 +528,7 @@ std::string ProgramTracker::set_options(
     return error;
 }
 std::string ProgramTracker::wait_for_set_options(
+    const std::string& open_identifier,
     const JsonObject& changes,
     std::vector<std::string>& errors,
     std::string& identifier, JsonValue& options,
@@ -540,10 +545,13 @@ std::string ProgramTracker::wait_for_set_options(
             .check = "check with get_options whether they changed",
         },
         nullptr,
-        [this, task_changes, result](TrackableProgramList& program_list){
+        [this, open_identifier, task_changes, result](TrackableProgramList& program_list){
             return with_open_program_options(
                 program_list, "the options were not changed", *result,
                 [&](TrackableProgram& program){
+                    if (program.identifier() != open_identifier){
+                        return OPEN_PROGRAM_CHANGED_ERROR;
+                    }
                     return program.set_options(*task_changes, result->errors);
                 }
             );

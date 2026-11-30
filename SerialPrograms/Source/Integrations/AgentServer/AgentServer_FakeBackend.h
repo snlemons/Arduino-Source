@@ -16,16 +16,20 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <functional>
+#include <map>
 #include <stdexcept>
 #include <thread>
 #include <vector>
 #include "Common/Cpp/Concurrency/Mutex.h"
 #include "Common/Cpp/Options/BatchOption.h"
+#include "Common/Cpp/Options/BooleanCheckBoxOption.h"
 #include "Common/Cpp/Options/ConfigOptionChanges.h"
 #include "Common/Cpp/Options/EnumDropdownOption.h"
 #include "Common/Cpp/Options/FloatingPointOption.h"
 #include "Common/Cpp/Options/GroupOption.h"
 #include "Common/Cpp/Options/SimpleIntegerOption.h"
+#include "Common/Cpp/Options/StringOption.h"
 #include "Common/Cpp/Options/TimeDurationOption.h"
 #include "CommonFramework/ImageTypes/ImageRGB32.h"
 #include "Integrations/ProgramTrackerInterfaces.h"
@@ -139,12 +143,35 @@ public:
 };
 
 
+//  The fake Box Sorter program, and the options of the real one that its dry
+//  run needs (which the tests check), with the real defaults.
+inline const std::string FAKE_BOX_SORTER = "PokemonLZA:BoxSorter";
+
+class FakeBoxSorterOptions : public FakeOptions{
+public:
+    FakeBoxSorterOptions()
+        : FakeOptions(LockMode::LOCK_WHILE_RUNNING)
+        , NUM_BOXES("Number of Boxes to Sort:", LockMode::LOCK_WHILE_RUNNING, 1, 1, 32)
+        , OUTPUT_FILE(false, "Output File:", LockMode::LOCK_WHILE_RUNNING, "box_order", "box_order")
+        , DRY_RUN("Dry Run:", LockMode::LOCK_WHILE_RUNNING, false)
+    {
+        PA_ADD_OPTION(NUM_BOXES);
+        PA_ADD_OPTION(OUTPUT_FILE);
+        PA_ADD_OPTION(DRY_RUN);
+    }
+
+    SimpleIntegerOption<uint16_t> NUM_BOXES;
+    StringOption OUTPUT_FILE;
+    BooleanCheckBoxOption DRY_RUN;
+};
+
+
 class FakeAgentBackend : public AgentBackend{
 public:
     FakeAgentBackend()
         : m_programs{
             {"PokemonLZA:ShinyHunt-BenchSit", "Bench Sit", "Pok\xc3\xa9mon LZA", "Shiny Hunting"},
-            {"PokemonLZA:BoxSorter", "Box Sorter", "Pok\xc3\xa9mon LZA", "General"},
+            {FAKE_BOX_SORTER, "Box Sorter", "Pok\xc3\xa9mon LZA", "General"},
             {"NintendoSwitch:PreventSleep", "Prevent Sleep", "Nintendo Switch", ""},
             {FAKE_FAST_TRAVEL_TO, "Fast Travel To", "Pok\xc3\xa9mon LZA", "General"},
         }
@@ -182,6 +209,8 @@ public:
         m_open = AgentProgramStatus{identifier, ProgramState::STOPPED, "", current_time(), std::nullopt, ++m_opened};
         if (identifier == FAKE_FAST_TRAVEL_TO){
             m_open_options = &fast_travel_options;
+        }else if (identifier == FAKE_BOX_SORTER){
+            m_open_options = &box_sorter_options;
         }else{
             m_open_options = &options;
         }
@@ -210,8 +239,8 @@ public:
         open_program_or_throw().stats = std::move(stats);
     }
 
-    //  Fast Travel To has its own options; the other fake programs all share
-    //  one set. Like the program tracker, changing them is refused while the
+    //  Fast Travel To and Box Sorter have their own options; the other fake
+    //  programs all share one set. Like the program tracker, changing them is refused while the
     //  program runs or stops.
     virtual AgentProgramOptions get_options() const override{
         std::lock_guard<Mutex> lg(m_lock);
@@ -220,11 +249,15 @@ public:
         }
         return AgentProgramOptions{m_open->identifier, m_open_options->to_json()};
     }
-    virtual AgentProgramOptions set_options(const JsonObject& changes) override{
+    virtual AgentProgramOptions set_options(const std::string& identifier, const JsonObject& changes) override{
         set_options_calls++;
+        run_hook(before_set_options);
         std::lock_guard<Mutex> lg(m_lock);
         if (!m_open){
             throw AgentToolError(NO_OPEN_PROGRAM_ERROR);
+        }
+        if (m_open->identifier != identifier){
+            throw AgentToolError(PROGRAM_CHANGED_ERROR);
         }
         std::string error = program_busy_error(m_open->identifier, m_open->state);
         if (!error.empty()){
@@ -258,10 +291,12 @@ private:
 
 public:
     //  Like ProgramSession: a program starts only when stopped, and only if
-    //  its options are valid (see set_start_error()), and stops only while
-    //  running. Its latest run's end is cleared when it starts.
-    virtual void start_program(uint64_t program_id) override{
+    //  its options are valid (see set_start_error()) and "check" lets it,
+    //  under the lock set_options() takes, and stops only while running. Its
+    //  latest run's end is cleared when it starts.
+    virtual void start_program(uint64_t program_id, const PreStartCheck& check) override{
         start_program_calls++;
+        run_hook(before_start_program);
         std::lock_guard<Mutex> lg(m_lock);
         if (!m_open || m_open->program_id != program_id){
             throw AgentToolError(PROGRAM_CHANGED_ERROR);
@@ -271,6 +306,12 @@ public:
         }
         if (!m_start_error.empty()){
             throw AgentToolError(m_start_error);
+        }
+        if (check){
+            std::string error = check(m_open_options->to_json());
+            if (!error.empty()){
+                throw AgentToolError(error);
+            }
         }
         m_open->last_stop.reset();
         change_state(*m_open, ProgramState::RUNNING);
@@ -303,7 +344,28 @@ public:
         end_run(open_program_or_throw(), reason, std::move(message));
     }
 
+    //  What a program writing an output file would do, e.g. Box Sorter's
+    //  catalogue: read_output_file() returns "text" for "file_name".
+    void set_output_file(const std::string& file_name, std::string text){
+        std::lock_guard<Mutex> lg(m_lock);
+        m_output_files[file_name] = std::move(text);
+    }
+    virtual std::optional<std::string> read_output_file(const std::string& file_name) const override{
+        read_output_file_calls++;
+        std::lock_guard<Mutex> lg(m_lock);
+        auto iter = m_output_files.find(file_name);
+        if (iter == m_output_files.end()){
+            return std::nullopt;
+        }
+        return iter->second;
+    }
+
 private:
+    static void run_hook(const std::function<void()>& hook){
+        if (hook){
+            hook();
+        }
+    }
     void end_run(AgentProgramStatus& program, ProgramStopReason reason, std::string message){
         program.last_stop = ProgramStop(reason, std::move(message));
         program.last_stop->time = current_time();
@@ -317,10 +379,18 @@ public:
     std::atomic<size_t> start_program_calls{0};
     std::atomic<size_t> stop_program_calls{0};
     std::atomic<size_t> set_options_calls{0};
+    mutable std::atomic<size_t> read_output_file_calls{0};
 
     //  Read them in tests only while no tool call is in flight.
     FakeProgramOptions options;
     FakeFastTravelOptions fast_travel_options;
+    FakeBoxSorterOptions box_sorter_options;
+
+    //  Run at the start of set_options() and start_program(), without the
+    //  lock: what another tool call or the user would do just before the
+    //  call takes effect. Set them only while no tool call is in flight.
+    std::function<void()> before_set_options;
+    std::function<void()> before_start_program;
 
     //  How long each list_programs call takes, to let clients overlap calls.
     std::atomic<std::chrono::milliseconds> list_programs_delay{std::chrono::milliseconds(0)};
@@ -477,6 +547,7 @@ private:
     std::vector<FakePress> m_presses;
     std::vector<FakeTextRead> m_text_reads;
     AgentInputControl m_input_control{m_state_changes};
+    std::map<std::string, std::string> m_output_files;    //  read_output_file()'s files, by name
 };
 
 

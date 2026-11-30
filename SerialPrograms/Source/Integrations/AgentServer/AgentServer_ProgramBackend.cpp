@@ -4,6 +4,7 @@
  *
  */
 
+#include <algorithm>
 #include <chrono>
 #include <functional>
 #include <map>
@@ -11,6 +12,8 @@
 #include "Common/Cpp/Logging/GlobalLogger.h"
 #include "Common/Cpp/Logging/LastLogTracker.h"
 #include "CommonFramework/ImageTypes/ImageRGB32.h"
+#include "Common/Cpp/Filesystem/FileIO.h"
+#include "Common/Cpp/Filesystem/Filesystem.h"
 #include "CommonFramework/Panels/OptionsPanel.h"
 #include "CommonFramework/VideoPipeline/VideoFeed.h"
 #include "CommonTools/OCR/OCR_Routines.h"
@@ -77,18 +80,19 @@ std::optional<std::pair<uint64_t, ProgramTrackingState>> open_tracked_program(){
     return ProgramTracker::instance().open_program_state();
 }
 
-//  ProgramTracker::start_program() or stop_program() on "program_id", if it
-//  is still the open program.
+//  "control" (ProgramTracker::start_program() or stop_program() on
+//  "program_id", with the program's answer in its argument), if it is still
+//  the open program.
 void control_program(
     uint64_t program_id,
-    std::string (ProgramTracker::*control)(uint64_t, std::string*)
+    const std::function<std::string(std::string* program_error)>& control
 ){
     std::optional<std::pair<uint64_t, ProgramTrackingState>> program = open_tracked_program();
     if (!program || program->first != program_id){
         throw AgentToolError(PROGRAM_CHANGED_ERROR);
     }
     std::string program_error;
-    std::string error = (ProgramTracker::instance().*control)(program_id, &program_error);
+    std::string error = control(&program_error);
     if (!error.empty()){
         //  It is no longer tracked, or is being destroyed: its panel closed.
         throw AgentToolError(PROGRAM_CHANGED_ERROR);
@@ -159,8 +163,9 @@ void run_on_controller(TrackableConsole& console, const std::function<void(Abstr
 
 
 
-ProgramBackend::ProgramBackend()
+ProgramBackend::ProgramBackend(std::string output_folder)
     : m_programs(read_program_lists())
+    , m_output_folder(std::move(output_folder))
 {
     ProgramTracker::instance().add_state_listener(*this);
 }
@@ -195,11 +200,15 @@ std::optional<AgentProgramStatus> ProgramBackend::program_status() const{
 //  these call the program session, which is thread-safe and tells the panel
 //  (on the GUI thread) about the state change. The program checks its state
 //  again, under its own lock.
-void ProgramBackend::start_program(uint64_t program_id){
-    control_program(program_id, &ProgramTracker::start_program);
+void ProgramBackend::start_program(uint64_t program_id, const PreStartCheck& check){
+    control_program(program_id, [&](std::string* program_error){
+        return ProgramTracker::instance().start_program(program_id, program_error, check);
+    });
 }
 void ProgramBackend::stop_program(uint64_t program_id){
-    control_program(program_id, &ProgramTracker::stop_program);
+    control_program(program_id, [&](std::string* program_error){
+        return ProgramTracker::instance().stop_program(program_id, program_error);
+    });
 }
 
 StateChangeSignal& ProgramBackend::program_state_changes(){
@@ -221,11 +230,11 @@ AgentProgramOptions ProgramBackend::get_options() const{
     return ret;
 }
 
-AgentProgramOptions ProgramBackend::set_options(const JsonObject& changes){
+AgentProgramOptions ProgramBackend::set_options(const std::string& identifier, const JsonObject& changes){
     AgentProgramOptions ret;
     std::vector<std::string> errors;
     std::string error = ProgramTracker::instance().set_options(
-        changes, errors,
+        identifier, changes, errors,
         ret.identifier, ret.options,
         OPTIONS_TIMEOUT
     );
@@ -236,6 +245,50 @@ AgentProgramOptions ProgramBackend::set_options(const JsonObject& changes){
         throw rejected_options_error(errors);
     }
     return ret;
+}
+
+std::string ProgramBackend::program_output_folder(){
+    return Filesystem::current_path().string_slash_normalized() + "/";
+}
+
+std::optional<std::string> ProgramBackend::read_output_file(const std::string& file_name) const{
+    //  The tools check the name; a plain name is all this may ever read.
+    if (file_name.empty() || Filesystem::Path(file_name).filename().string() != file_name){
+        throw AgentToolError("\"" + file_name + "\" isn't a plain file name.");
+    }
+    const Filesystem::Path path(m_output_folder + file_name);
+    if (!Filesystem::exists(path)){
+        return std::nullopt;
+    }
+    const std::string where = "\"" + file_name + "\" in SerialPrograms' output folder";
+    //  is_regular_file() follows symbolic links: a link here to a file
+    //  elsewhere is read, but only someone who can write to the output
+    //  folder can make one.
+    if (!Filesystem::is_regular_file(path)){
+        throw AgentToolError(where + " isn't a file; ask the user to check it, or use another name");
+    }
+    FileIO file(path, FileMode::READ | FileMode::BINARY);
+    if (!file.is_open()){
+        throw AgentToolError(where + " can't be opened; ask the user to check it");
+    }
+
+    //  Reads at most one byte past the limit, however large the file is.
+    std::string text;
+    char buffer[64 * 1024];
+    while (text.size() <= MAX_OUTPUT_FILE_BYTES){
+        size_t bytes = file.read(buffer, std::min(sizeof(buffer), MAX_OUTPUT_FILE_BYTES + 1 - text.size()));
+        if (bytes == 0){
+            break;
+        }
+        text.append(buffer, bytes);
+    }
+    if (text.size() > MAX_OUTPUT_FILE_BYTES){
+        throw AgentToolError(
+            where + " is larger than " + std::to_string(MAX_OUTPUT_FILE_BYTES / (1024 * 1024)) +
+            " MB, which no catalogue is; ask the user to check it, or use another name"
+        );
+    }
+    return text;
 }
 
 

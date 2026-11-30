@@ -75,8 +75,9 @@ public:
     //  stop_program() waits, without holding the tracker's lock, until the
     //  run's scope has ended: just before the program is STOPPED and records
     //  how it ended (wait for the state change to see that). A stop that
-    //  lands before the run has begun returns at once.
-    std::string start_program       (uint64_t program_id, std::string* program_error = nullptr);
+    //  lands before the run has begun returns at once. start_program()
+    //  passes "check" to the program (TrackableProgram::async_start()).
+    std::string start_program       (uint64_t program_id, std::string* program_error = nullptr, const PreStartCheck& check = nullptr);
     std::string stop_program        (uint64_t program_id, std::string* program_error = nullptr);
 
 
@@ -99,7 +100,9 @@ public:
 
     //  Changes the open program's options named in "changes", all or nothing
     //  (TrackableProgram::set_options()), on the GUI thread, as the user
-    //  editing them would, and waits up to "timeout" for it. Returns "" if
+    //  editing them would, and waits up to "timeout" for it. Only if the open
+    //  program is "open_identifier" when the change is made: otherwise
+    //  nothing changes, and it returns OPEN_PROGRAM_CHANGED_ERROR. Returns "" if
     //  the changes were tried: then "errors" has one error per rejected
     //  option, and is empty if every change was made; then "identifier" and
     //  "options" are the program's, as get_options() gives them, read right
@@ -109,6 +112,7 @@ public:
     //
     //  Call from any thread except the GUI thread, as open_program().
     std::string set_options(
+        const std::string& open_identifier,
         const JsonObject& changes,
         std::vector<std::string>& errors,
         std::string& identifier, JsonValue& options,
@@ -248,6 +252,7 @@ private:
 
     //  set_options() without the logging.
     std::string wait_for_set_options(
+        const std::string& open_identifier,
         const JsonObject& changes,
         std::vector<std::string>& errors,
         std::string& identifier, JsonValue& options,

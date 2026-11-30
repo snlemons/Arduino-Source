@@ -33,6 +33,7 @@
 
 #include <functional>
 #include <memory>
+#include <cstddef>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -62,8 +63,7 @@ public:
 };
 
 //  The error when the program a tool checked is no longer the open one.
-inline const std::string PROGRAM_CHANGED_ERROR =
-    "the open program changed meanwhile (the user closed it or opened another); call program_status, then try again";
+inline const std::string& PROGRAM_CHANGED_ERROR = OPEN_PROGRAM_CHANGED_ERROR;
 
 //  How tools name a program in their messages.
 inline std::string program_name(const std::string& identifier){
@@ -132,6 +132,11 @@ enum class TextLayout{
 };
 
 
+//  The largest program output file read_output_file() reads: a catalogue of
+//  all 32 boxes Box Sorter can sort is under 1 MB.
+const size_t MAX_OUTPUT_FILE_BYTES = 2 * 1024 * 1024;
+
+
 class AgentBackend{
 public:
     virtual ~AgentBackend() = default;
@@ -155,8 +160,10 @@ public:
     //  didn't start (e.g. its options are invalid, or it isn't stopped) or
     //  stop (it isn't running), and PROGRAM_CHANGED_ERROR if it isn't the
     //  open program any more. stop_program() returns once the program's run
-    //  has ended.
-    virtual void start_program(uint64_t program_id) = 0;
+    //  has ended. start_program() makes "check", if not empty, as the
+    //  program starts (see PreStartCheck), and throws AgentToolError with
+    //  its answer if that refuses.
+    virtual void start_program(uint64_t program_id, const PreStartCheck& check) = 0;
     virtual void stop_program(uint64_t program_id) = 0;
 
     //  Notified whenever a program's state changes. That may be another
@@ -168,7 +175,9 @@ public:
     //  AgentToolError (NO_OPEN_PROGRAM_ERROR) if no program is open.
     virtual AgentProgramOptions get_options() const = 0;
 
-    //  Changes the open program's options named in "changes" (some of
+    //  Changes the options named in "changes" of the open program, which
+    //  must be "identifier" when the change is made (otherwise it throws
+    //  PROGRAM_CHANGED_ERROR and nothing changes), (some of
     //  get_options()'s keys), all or nothing, as apply_option_changes() does
     //  (Common/Cpp/Options/ConfigOptionChanges.h) with the program's own
     //  validity check. Returns the program and its options right after the
@@ -178,7 +187,7 @@ public:
     //  running or stopping (program_busy_error()), SerialPrograms is in a
     //  nested event loop (NESTED_EVENT_LOOP_ERROR), or the change couldn't
     //  be made in time.
-    virtual AgentProgramOptions set_options(const JsonObject& changes) = 0;
+    virtual AgentProgramOptions set_options(const std::string& identifier, const JsonObject& changes) = 0;
 
     //  ---- The open program's console: video, OCR, controller and log ----
     //
@@ -219,6 +228,12 @@ public:
     //  The arbitration of the controller between the agent's direct inputs,
     //  programs and the user.
     virtual AgentInputControl& input_control() = 0;
+    //  The contents of "file_name", a file programs write to SerialPrograms'
+    //  output folder (e.g. Box Sorter's catalogue), or nothing if there is
+    //  no such file. "file_name" is a plain file name the tools checked
+    //  (box_catalogue_file_name()). Throws AgentToolError if it isn't a file
+    //  that can be read, or is larger than MAX_OUTPUT_FILE_BYTES.
+    virtual std::optional<std::string> read_output_file(const std::string& file_name) const = 0;
 };
 
 

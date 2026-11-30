@@ -25,18 +25,19 @@ class ProgramBackend
 {
 public:
     //  Reads the program lists, which depend on the developer mode setting, so
-    //  construct it after the settings are loaded.
-    ProgramBackend();
+    //  construct it after the settings are loaded. read_output_file() reads
+    //  from "output_folder" (ending with '/'): by default, program_output_folder().
+    explicit ProgramBackend(std::string output_folder = program_output_folder());
     virtual ~ProgramBackend();
 
     virtual std::vector<AgentProgramInfo> list_programs() const override;
     virtual void open_program(const std::string& identifier) override;
     virtual std::optional<AgentProgramStatus> program_status() const override;
-    virtual void start_program(uint64_t program_id) override;
+    virtual void start_program(uint64_t program_id, const PreStartCheck& check) override;
     virtual void stop_program(uint64_t program_id) override;
     virtual StateChangeSignal& program_state_changes() override;
     virtual AgentProgramOptions get_options() const override;
-    virtual AgentProgramOptions set_options(const JsonObject& changes) override;
+    virtual AgentProgramOptions set_options(const std::string& identifier, const JsonObject& changes) override;
     virtual std::shared_ptr<const ImageRGB32> console_frame(uint64_t program_id) override;
     virtual AgentControllerStatus controller_status(uint64_t program_id) override;
     virtual bool press(uint64_t program_id, const InputStep& step, const ControllerGuard& guard) override;
@@ -44,6 +45,7 @@ public:
     virtual std::string read_text(const ImageViewRGB32& image, Language language, TextLayout layout) override;
     virtual std::vector<std::string> recent_log_lines(size_t count) override;
     virtual AgentInputControl& input_control() override;
+    virtual std::optional<std::string> read_output_file(const std::string& file_name) const override;
 
     //  What tells it that the user uses the controls (keyboard or gamepad
     //  input in the app), for the takeover rule (AgentInputControl). Its
@@ -52,6 +54,12 @@ public:
     ControllerInputListener& user_input_observer(){
         return m_user_input_observer;
     }
+
+    //  The folder programs write their output files to (ending with '/'):
+    //  they name them relative to the working directory, as Box Sorter does
+    //  its catalogue. On Windows and Linux that is USER_FILE_PATH(); on macOS
+    //  it is the folder that holds the app.
+    static std::string program_output_folder();
 
 private:
     //  ProgramTracker::StateListener
@@ -72,6 +80,7 @@ private:
         AgentInputControl& m_control;
     };
     UserInputObserver m_user_input_observer{m_input_control};
+    const std::string m_output_folder;
 };
 
 

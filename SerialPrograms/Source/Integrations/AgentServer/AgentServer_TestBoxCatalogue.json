@@ -1,0 +1,464 @@
+﻿[
+    {
+        "ability": "",
+        "alpha": false,
+        "ball": "",
+        "box": 0,
+        "column": 0,
+        "dex": 1,
+        "gender": "Genderless",
+        "gmax": false,
+        "index": 0,
+        "language_of_origin": "",
+        "level": 0,
+        "name": "chikorita",
+        "nature": "",
+        "origin_mark": "none",
+        "ot_id": 0,
+        "ot_name": "",
+        "primary_type": "grass",
+        "row": 0,
+        "secondary_type": "none",
+        "shiny": false,
+        "tera_type": "none"
+    },
+    {
+        "ability": "",
+        "alpha": false,
+        "ball": "",
+        "box": 0,
+        "column": 1,
+        "dex": 4,
+        "gender": "Genderless",
+        "gmax": false,
+        "index": 1,
+        "language_of_origin": "",
+        "level": 0,
+        "name": "tepig",
+        "nature": "",
+        "origin_mark": "none",
+        "ot_id": 0,
+        "ot_name": "",
+        "primary_type": "fire",
+        "row": 0,
+        "secondary_type": "none",
+        "shiny": true,
+        "tera_type": "none"
+    },
+    {
+        "box": 0,
+        "column": 2,
+        "index": 2,
+        "row": 0
+    },
+    {
+        "ability": "",
+        "alpha": true,
+        "ball": "",
+        "box": 0,
+        "column": 3,
+        "dex": 26,
+        "gender": "Genderless",
+        "gmax": false,
+        "index": 3,
+        "language_of_origin": "",
+        "level": 0,
+        "name": "pikachu",
+        "nature": "",
+        "origin_mark": "none",
+        "ot_id": 0,
+        "ot_name": "",
+        "primary_type": "electric",
+        "row": 0,
+        "secondary_type": "none",
+        "shiny": false,
+        "tera_type": "none"
+    },
+    {
+        "box": 0,
+        "column": 4,
+        "index": 4,
+        "row": 0
+    },
+    {
+        "box": 0,
+        "column": 5,
+        "index": 5,
+        "row": 0
+    },
+    {
+        "box": 0,
+        "column": 0,
+        "index": 6,
+        "row": 1
+    },
+    {
+        "ability": "",
+        "alpha": true,
+        "ball": "",
+        "box": 0,
+        "column": 1,
+        "dex": 154,
+        "gender": "Genderless",
+        "gmax": false,
+        "index": 7,
+        "language_of_origin": "",
+        "level": 0,
+        "name": "garchomp",
+        "nature": "",
+        "origin_mark": "none",
+        "ot_id": 0,
+        "ot_name": "",
+        "primary_type": "dragon",
+        "row": 1,
+        "secondary_type": "ground",
+        "shiny": true,
+        "tera_type": "none"
+    },
+    {
+        "box": 0,
+        "column": 2,
+        "index": 8,
+        "row": 1
+    },
+    {
+        "box": 0,
+        "column": 3,
+        "index": 9,
+        "row": 1
+    },
+    {
+        "box": 0,
+        "column": 4,
+        "index": 10,
+        "row": 1
+    },
+    {
+        "box": 0,
+        "column": 5,
+        "index": 11,
+        "row": 1
+    },
+    {
+        "box": 0,
+        "column": 0,
+        "index": 12,
+        "row": 2
+    },
+    {
+        "box": 0,
+        "column": 1,
+        "index": 13,
+        "row": 2
+    },
+    {
+        "box": 0,
+        "column": 2,
+        "index": 14,
+        "row": 2
+    },
+    {
+        "box": 0,
+        "column": 3,
+        "index": 15,
+        "row": 2
+    },
+    {
+        "box": 0,
+        "column": 4,
+        "index": 16,
+        "row": 2
+    },
+    {
+        "box": 0,
+        "column": 5,
+        "index": 17,
+        "row": 2
+    },
+    {
+        "box": 0,
+        "column": 0,
+        "index": 18,
+        "row": 3
+    },
+    {
+        "box": 0,
+        "column": 1,
+        "index": 19,
+        "row": 3
+    },
+    {
+        "box": 0,
+        "column": 2,
+        "index": 20,
+        "row": 3
+    },
+    {
+        "box": 0,
+        "column": 3,
+        "index": 21,
+        "row": 3
+    },
+    {
+        "box": 0,
+        "column": 4,
+        "index": 22,
+        "row": 3
+    },
+    {
+        "box": 0,
+        "column": 5,
+        "index": 23,
+        "row": 3
+    },
+    {
+        "box": 0,
+        "column": 0,
+        "index": 24,
+        "row": 4
+    },
+    {
+        "box": 0,
+        "column": 1,
+        "index": 25,
+        "row": 4
+    },
+    {
+        "box": 0,
+        "column": 2,
+        "index": 26,
+        "row": 4
+    },
+    {
+        "box": 0,
+        "column": 3,
+        "index": 27,
+        "row": 4
+    },
+    {
+        "box": 0,
+        "column": 4,
+        "index": 28,
+        "row": 4
+    },
+    {
+        "box": 0,
+        "column": 5,
+        "index": 29,
+        "row": 4
+    },
+    {
+        "ability": "",
+        "alpha": false,
+        "ball": "",
+        "box": 1,
+        "column": 0,
+        "dex": 85,
+        "gender": "Genderless",
+        "gmax": false,
+        "index": 30,
+        "language_of_origin": "",
+        "level": 0,
+        "name": "flabebe",
+        "nature": "",
+        "origin_mark": "none",
+        "ot_id": 0,
+        "ot_name": "",
+        "primary_type": "fairy",
+        "row": 0,
+        "secondary_type": "none",
+        "shiny": false,
+        "tera_type": "none"
+    },
+    {
+        "box": 1,
+        "column": 1,
+        "index": 31,
+        "row": 0
+    },
+    {
+        "box": 1,
+        "column": 2,
+        "index": 32,
+        "row": 0
+    },
+    {
+        "box": 1,
+        "column": 3,
+        "index": 33,
+        "row": 0
+    },
+    {
+        "box": 1,
+        "column": 4,
+        "index": 34,
+        "row": 0
+    },
+    {
+        "box": 1,
+        "column": 5,
+        "index": 35,
+        "row": 0
+    },
+    {
+        "box": 1,
+        "column": 0,
+        "index": 36,
+        "row": 1
+    },
+    {
+        "box": 1,
+        "column": 1,
+        "index": 37,
+        "row": 1
+    },
+    {
+        "box": 1,
+        "column": 2,
+        "index": 38,
+        "row": 1
+    },
+    {
+        "box": 1,
+        "column": 3,
+        "index": 39,
+        "row": 1
+    },
+    {
+        "box": 1,
+        "column": 4,
+        "index": 40,
+        "row": 1
+    },
+    {
+        "box": 1,
+        "column": 5,
+        "index": 41,
+        "row": 1
+    },
+    {
+        "box": 1,
+        "column": 0,
+        "index": 42,
+        "row": 2
+    },
+    {
+        "box": 1,
+        "column": 1,
+        "index": 43,
+        "row": 2
+    },
+    {
+        "box": 1,
+        "column": 2,
+        "index": 44,
+        "row": 2
+    },
+    {
+        "box": 1,
+        "column": 3,
+        "index": 45,
+        "row": 2
+    },
+    {
+        "box": 1,
+        "column": 4,
+        "index": 46,
+        "row": 2
+    },
+    {
+        "box": 1,
+        "column": 5,
+        "index": 47,
+        "row": 2
+    },
+    {
+        "box": 1,
+        "column": 0,
+        "index": 48,
+        "row": 3
+    },
+    {
+        "box": 1,
+        "column": 1,
+        "index": 49,
+        "row": 3
+    },
+    {
+        "box": 1,
+        "column": 2,
+        "index": 50,
+        "row": 3
+    },
+    {
+        "box": 1,
+        "column": 3,
+        "index": 51,
+        "row": 3
+    },
+    {
+        "box": 1,
+        "column": 4,
+        "index": 52,
+        "row": 3
+    },
+    {
+        "box": 1,
+        "column": 5,
+        "index": 53,
+        "row": 3
+    },
+    {
+        "box": 1,
+        "column": 0,
+        "index": 54,
+        "row": 4
+    },
+    {
+        "box": 1,
+        "column": 1,
+        "index": 55,
+        "row": 4
+    },
+    {
+        "box": 1,
+        "column": 2,
+        "index": 56,
+        "row": 4
+    },
+    {
+        "box": 1,
+        "column": 3,
+        "index": 57,
+        "row": 4
+    },
+    {
+        "box": 1,
+        "column": 4,
+        "index": 58,
+        "row": 4
+    },
+    {
+        "ability": "",
+        "alpha": false,
+        "ball": "",
+        "box": 1,
+        "column": 5,
+        "dex": 13,
+        "gender": "Genderless",
+        "gmax": false,
+        "index": 59,
+        "language_of_origin": "",
+        "level": 0,
+        "name": "fletchling",
+        "nature": "",
+        "origin_mark": "none",
+        "ot_id": 0,
+        "ot_name": "",
+        "primary_type": "normal",
+        "row": 4,
+        "secondary_type": "flying",
+        "shiny": true,
+        "tera_type": "none"
+    }
+]
