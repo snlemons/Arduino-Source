@@ -2526,6 +2526,67 @@ void test_box_sorter_dry_run(Logger& logger, ThreadPool& thread_pool){
 }
 
 
+//  Agents can't run Box Sorter without a dry run, nor have it write its
+//  catalogue anywhere but under a plain basename: set_options refuses such
+//  changes, changing nothing, and start_program refuses to start it with
+//  such options (e.g. ones the user set in the panel). With a dry run and
+//  a plain basename, it starts.
+void test_box_sorter_agent_rules(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    call_ok(client, "open_program", {{"identifier", BOX_SORTER}});
+    const json defaults = get_options_of(client, BOX_SORTER);
+    const std::string started = "program '" + BOX_SORTER + "' wasn't started:\n- ";
+    const std::string dry_run = "option 'DRY_RUN' must be true for agents: Box Sorter without a dry run moves Pokemon. "
+        "Set it with set_options {\"DRY_RUN\": true}";
+    const std::string path_problem = "is a path, not a plain name: only SerialPrograms' own output folder is used";
+    auto output_file = [](const std::string& problem){
+        return "option 'OUTPUT_FILE' " + problem + ". For agents it must be a basename read_box_catalogue can read";
+    };
+
+    //  Its default isn't a dry run.
+    call_fails(client, "start_program", json::object(), started + dry_run);
+
+    call_fails(client, "set_options", {{"options", {{"DRY_RUN", false}}}}, "set_options changed nothing: " + dry_run);
+    call_fails(client, "set_options", {{"options", {{"DRY_RUN", "true"}}}}, "set_options changed nothing: " + dry_run);
+    for (const auto& item : bad_basenames()){
+        call_fails(
+            client, "set_options", {{"options", {{"DRY_RUN", true}, {"OUTPUT_FILE", item.first}}}},
+            "set_options changed nothing: " + output_file(item.second)
+        );
+    }
+    call_fails(
+        client, "set_options", {{"options", {{"OUTPUT_FILE", 3}}}},
+        "set_options changed nothing: option 'OUTPUT_FILE' must be a catalogue basename"
+    );
+    set_options_fails(
+        client, {{"DRY_RUN", false}, {"OUTPUT_FILE", "../box_order"}},
+        {"set_options changed nothing (2 problems):", "- " + dry_run, "- " + output_file(path_problem)}
+    );
+    test_check(fixture.backend.set_options_calls == 0, "The backend was asked to break a rule.");
+    test_check(get_options_of(client, BOX_SORTER) == defaults, "A refused change changed the options.");
+
+    //  Options the user set in the panel.
+    fixture.backend.box_sorter_options.DRY_RUN = true;
+    fixture.backend.box_sorter_options.OUTPUT_FILE.set("C:\\Users\\box_order");
+    call_fails(client, "start_program", json::object(), started + output_file(path_problem));
+    fixture.backend.box_sorter_options.DRY_RUN = false;
+    call_fails(client, "start_program", json::object(), started + dry_run + "\n- " + output_file(path_problem));
+    test_check(fixture.backend.start_program_calls == 0, "Box Sorter was started against the rules.");
+
+    //  Allowed: a dry run with a plain basename.
+    call_ok(client, "set_options", {{"options", {{"DRY_RUN", true}, {"OUTPUT_FILE", "agent_box_catalogue"}}}});
+    check_changed(call_ok(client, "start_program"), true);
+    test_check(fixture.backend.start_program_calls == 1, "Box Sorter wasn't started.");
+    fixture.backend.end_program_run(ProgramStopReason::FINISHED, "");
+
+    //  Other programs have no such rules.
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+    check_changed(call_ok(client, "start_program"), true);
+}
+
+
 //  The real Box Sorter has the fake one's options, with the same defaults
 //  and saved forms, so the dry run above is the real one's.
 void test_box_sorter_program_options(Logger&, ThreadPool&){
@@ -2889,6 +2950,7 @@ void add_tests_AgentServer(UnitTestDatabase& database, ThreadPool& thread_pool){
     database.add<AgentServerTest>("AgentServer - read_box_catalogue refuses files that aren't catalogues", thread_pool, test_box_catalogue_not_a_catalogue);
     database.add<AgentServerTest>("AgentServer - read_box_catalogue with a deeply nested file", thread_pool, test_box_catalogue_deeply_nested);
     database.add<AgentServerTest>("AgentServer - Box Sorter dry run", thread_pool, test_box_sorter_dry_run);
+    database.add<AgentServerTest>("AgentServer - Box Sorter only with a dry run and a plain OUTPUT_FILE", thread_pool, test_box_sorter_agent_rules);
     database.add<AgentServerTest>("AgentServer - Box Sorter program's options", thread_pool, test_box_sorter_program_options);
     database.add<AgentServerTest>("AgentServer - Box catalogue fixture is in Box Sorter's format", thread_pool, test_box_catalogue_fixture_format);
 }

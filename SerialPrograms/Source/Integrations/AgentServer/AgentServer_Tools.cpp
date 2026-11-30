@@ -15,6 +15,7 @@
 #include "AgentServer_Backend.h"
 #include "AgentServer_ConsoleTools.h"
 #include "AgentServer_BoxCatalogue.h"
+#include "AgentServer_OptionRules.h"
 #include "AgentServer_Tools.h"
 
 namespace PokemonAutomation{
@@ -117,6 +118,27 @@ McpToolResult start_stop_result(const AgentBackend& backend, const std::string& 
     return McpToolResult::json_object(std::move(result));
 }
 
+//  Refuses to start "status"'s program if its options break a rule for
+//  agents (AgentServer_OptionRules.h).
+void check_agent_option_rules(const AgentBackend& backend, const AgentProgramStatus& status){
+    if (!has_agent_option_rules(status.identifier)){
+        return;
+    }
+    AgentProgramOptions options = backend.get_options();
+    if (options.identifier != status.identifier){
+        throw AgentToolError(PROGRAM_CHANGED_ERROR);
+    }
+    std::vector<std::string> problems = agent_options_problems(status.identifier, to_nlohmann(options.options));
+    if (problems.empty()){
+        return;
+    }
+    std::string message = "program '" + status.identifier + "' wasn't started:";
+    for (const std::string& problem : problems){
+        message += "\n- " + problem;
+    }
+    throw AgentToolError(message);
+}
+
 McpToolResult tool_start_program(AgentBackend& backend, const json&){
     AgentProgramStatus status = open_program_status(backend);
     const std::string program = program_name(status.identifier);
@@ -133,6 +155,7 @@ McpToolResult tool_start_program(AgentBackend& backend, const json&){
     //  Refused while the agent's direct inputs are being sent, and keeps new
     //  ones from beginning while the program starts.
     AgentInputControl::ProgramStart start(backend.input_control());
+    check_agent_option_rules(backend, status);
     try{
         backend.start_program(status.program_id);
     }catch (const AgentToolError& e){
@@ -239,6 +262,21 @@ McpToolResult tool_get_options(AgentBackend& backend, const json&){
 
 McpToolResult tool_set_options(AgentBackend& backend, const json& arguments){
     const json& changes = arguments["options"];
+
+    //  Early feedback: start_program checks the rules again.
+    std::optional<AgentProgramStatus> status = backend.program_status();
+    if (status){
+        std::vector<std::string> problems;
+        for (auto iter = changes.begin(); iter != changes.end(); ++iter){
+            std::string problem = agent_option_problem(status->identifier, iter.key(), iter.value());
+            if (!problem.empty()){
+                problems.emplace_back(std::move(problem));
+            }
+        }
+        if (!problems.empty()){
+            throw rejected_options_error(problems);
+        }
+    }
 
     AgentProgramOptions now = backend.set_options(from_nlohmann(changes).to_object_throw());
 

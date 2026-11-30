@@ -995,6 +995,8 @@ file(GLOB LIBRARY_SOURCES
     Source/Integrations/AgentServer/AgentServer_InputSteps.h
     Source/Integrations/AgentServer/AgentServer_McpServer.cpp
     Source/Integrations/AgentServer/AgentServer_McpServer.h
+    Source/Integrations/AgentServer/AgentServer_OptionRules.cpp
+    Source/Integrations/AgentServer/AgentServer_OptionRules.h
     Source/Integrations/AgentServer/AgentServer_ProgramBackend.cpp
     Source/Integrations/AgentServer/AgentServer_ProgramBackend.h
     Source/Integrations/AgentServer/AgentServer_RandomHex.cpp
