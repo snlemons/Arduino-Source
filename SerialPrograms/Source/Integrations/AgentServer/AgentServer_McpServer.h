@@ -49,8 +49,15 @@ namespace PokemonAutomation{
 namespace AgentServer{
 
 
-//  What a tool returns: one text block. `is_error` marks a failure the agent
-//  should see and react to (bad arguments, no program open, ...).
+//  An image a tool returns, e.g. a screenshot.
+struct McpImage{
+    std::string base64_data;
+    std::string mime_type;      //  e.g. "image/png"
+};
+
+//  What a tool returns: a text block, then an image block for each image.
+//  `is_error` marks a failure the agent should see and react to (bad
+//  arguments, no program open, ...).
 struct McpToolResult{
     std::string text;
     bool is_error = false;
@@ -58,6 +65,8 @@ struct McpToolResult{
     //  If not null, sent as "structuredContent" (an object); `text` then holds
     //  the same JSON for clients that only read text.
     nlohmann::json structured;
+
+    std::vector<McpImage> images;
 
     static McpToolResult error(std::string message);
     static McpToolResult json_object(nlohmann::json object);

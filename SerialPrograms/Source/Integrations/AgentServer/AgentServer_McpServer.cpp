@@ -125,6 +125,13 @@ json to_json(const McpToolResult& result){
     };
     json content = json::array();
     content.push_back(std::move(block));
+    for (const McpImage& image : result.images){
+        content.push_back({
+            {"type", "image"},
+            {"data", image.base64_data},
+            {"mimeType", image.mime_type},
+        });
+    }
     json ret = {
         {"content", std::move(content)},
         {"isError", result.is_error},
