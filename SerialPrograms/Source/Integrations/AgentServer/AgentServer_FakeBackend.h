@@ -15,6 +15,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <memory>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -26,6 +27,7 @@
 #include "Common/Cpp/Options/GroupOption.h"
 #include "Common/Cpp/Options/SimpleIntegerOption.h"
 #include "Common/Cpp/Options/TimeDurationOption.h"
+#include "CommonFramework/ImageTypes/ImageRGB32.h"
 #include "Integrations/ProgramTrackerInterfaces.h"
 #include "VideoGames/PokemonLZA/Resources/PokemonLZA_TravelSpotNames.h"
 #include "AgentServer_Backend.h"
@@ -245,9 +247,11 @@ private:
         }
         return *m_open;
     }
+    //  As ProgramBackend is told: with the program's lock held.
     void change_state(AgentProgramStatus& program, ProgramState state){
         program.state = state;
         program.last_state_change = current_time();
+        m_input_control.on_program_state_changed();
         m_state_changes.notify();
     }
 
@@ -329,6 +333,150 @@ private:
     std::string m_start_error;
     uint64_t m_opened = 0;      //  programs opened so far: the program_id of the latest
     StateChangeSignal m_state_changes;
+
+
+    //  ---- The open program's console: a canned frame, recorded presses ----
+public:
+    //  The frame console_frame() returns: FAKE_FRAME_WIDTH x FAKE_FRAME_HEIGHT,
+    //  one color, unless set_frame() changes it.
+    static constexpr size_t FAKE_FRAME_WIDTH = 400;
+    static constexpr size_t FAKE_FRAME_HEIGHT = 200;
+
+    //  A press the tools sent, and when.
+    struct FakePress{
+        WallClock time;
+        InputStep step;
+    };
+    //  An OCR the tools asked for: the size of the image and how to read it.
+    struct FakeTextRead{
+        size_t width;
+        size_t height;
+        Language language;
+        TextLayout layout;
+    };
+
+    virtual std::shared_ptr<const ImageRGB32> console_frame(uint64_t program_id) override{
+        check_open(program_id);
+        std::lock_guard<Mutex> lg(m_lock);
+        if (!m_frame){
+            throw AgentToolError("there is no video; ask the user to select the capture card in the program's panel");
+        }
+        return m_frame;
+    }
+    virtual AgentControllerStatus controller_status(uint64_t program_id) override{
+        check_open(program_id);
+        return AgentControllerStatus{true, "Fake Controller", ""};
+    }
+    //  Like ProgramBackend: the guard runs without m_lock, which
+    //  change_state() holds while it tells the input control.
+    virtual bool press(uint64_t program_id, const InputStep& step, const ControllerGuard& guard) override{
+        check_open(program_id);
+        throw_if_set(m_press_error);
+        return guard([&]{
+            presses_started++;
+            std::chrono::milliseconds delay = press_delay;
+            if (delay.count() > 0){
+                std::this_thread::sleep_for(delay);
+            }
+            std::lock_guard<Mutex> lg(m_presses_lock);
+            m_presses.push_back(FakePress{current_time(), step});
+        });
+    }
+    virtual bool release_controller(uint64_t program_id, const ControllerGuard& guard) override{
+        check_open(program_id);
+        throw_if_set(m_release_error);
+        return guard([&]{
+            release_controller_calls++;
+        });
+    }
+    virtual std::string read_text(const ImageViewRGB32& image, Language language, TextLayout layout) override{
+        std::lock_guard<Mutex> lg(m_lock);
+        m_text_reads.push_back(FakeTextRead{image.width(), image.height(), language, layout});
+        return m_text;
+    }
+    virtual std::vector<std::string> recent_log_lines(size_t count) override{
+        std::lock_guard<Mutex> lg(m_lock);
+        size_t start = m_log_lines.size() > count ? m_log_lines.size() - count : 0;
+        return std::vector<std::string>(m_log_lines.begin() + start, m_log_lines.end());
+    }
+    virtual AgentInputControl& input_control() override{
+        return m_input_control;
+    }
+
+    //  nullptr: no video.
+    void set_frame(std::shared_ptr<const ImageRGB32> frame){
+        std::lock_guard<Mutex> lg(m_lock);
+        m_frame = std::move(frame);
+    }
+    //  What press() and release_controller() throw (as AgentToolError), or
+    //  "" for nothing, e.g. a controller that isn't connected.
+    void set_controller_errors(std::string press_error, std::string release_error){
+        std::lock_guard<Mutex> lg(m_lock);
+        m_press_error = std::move(press_error);
+        m_release_error = std::move(release_error);
+    }
+    //  What read_text() reads.
+    void set_text(std::string text){
+        std::lock_guard<Mutex> lg(m_lock);
+        m_text = std::move(text);
+    }
+    void set_log_lines(std::vector<std::string> lines){
+        std::lock_guard<Mutex> lg(m_lock);
+        m_log_lines = std::move(lines);
+    }
+    std::vector<FakePress> presses() const{
+        std::lock_guard<Mutex> lg(m_presses_lock);
+        return m_presses;
+    }
+
+    //  The user's keyboard or gamepad input, as ProgramBackend hears it
+    //  (its user_input_observer()).
+    void user_input(bool neutral){
+        m_input_control.on_user_input(neutral);
+    }
+    std::vector<FakeTextRead> text_reads() const{
+        std::lock_guard<Mutex> lg(m_lock);
+        return m_text_reads;
+    }
+
+    std::atomic<size_t> release_controller_calls{0};
+
+    //  Presses that began to be queued (press_delay is then running).
+    std::atomic<size_t> presses_started{0};
+
+    //  How long queuing each press takes, e.g. a controller that is slow to
+    //  answer.
+    std::atomic<std::chrono::milliseconds> press_delay{std::chrono::milliseconds(0)};
+
+private:
+    //  Like the program tracker: only the open program's console.
+    void check_open(uint64_t program_id) const{
+        std::lock_guard<Mutex> lg(m_lock);
+        if (!m_open || m_open->program_id != program_id){
+            throw AgentToolError(PROGRAM_CHANGED_ERROR);
+        }
+    }
+    void throw_if_set(const std::string& error) const{
+        std::lock_guard<Mutex> lg(m_lock);
+        if (!error.empty()){
+            throw AgentToolError(error);
+        }
+    }
+    static std::shared_ptr<const ImageRGB32> make_fake_frame(){
+        std::shared_ptr<ImageRGB32> frame = std::make_shared<ImageRGB32>(FAKE_FRAME_WIDTH, FAKE_FRAME_HEIGHT);
+        frame->fill(0xff2080c0);
+        return frame;
+    }
+
+    std::shared_ptr<const ImageRGB32> m_frame = make_fake_frame();
+    std::string m_text;
+    std::string m_press_error;
+    std::string m_release_error;
+    std::vector<std::string> m_log_lines;
+    mutable Mutex m_presses_lock;
+    std::vector<FakePress> m_presses;
+    std::vector<FakeTextRead> m_text_reads;
+    AgentInputControl m_input_control{m_state_changes};
 };
 
 

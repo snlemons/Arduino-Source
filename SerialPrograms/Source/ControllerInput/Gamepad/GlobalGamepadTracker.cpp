@@ -105,10 +105,10 @@ void GamepadTracker::thread_loop(){
         }
         //  Require release after focus/console changes or automation. A held
         //  button must never leak to the newly selected console.
-        gate.filter(current, !m_listeners.empty());
+        gate.filter(current, has_listeners());
         if (current != last || (!current.is_neutral() && now >= refresh)){
             try{
-                m_listeners.run_method(&ControllerInputListener::run_controller_input, current);
+                report_input(current);
             }catch (Exception& error){
                 error.log(global_logger_tagged());
             }

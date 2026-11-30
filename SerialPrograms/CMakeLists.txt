@@ -331,6 +331,13 @@ pa_embed_text_file(
     ${CMAKE_CURRENT_BINARY_DIR}/Generated/AgentServer_AgentToolsJson.cpp
     "PokemonAutomation::AgentServer::agent_tools_json_text"
 )
+# The input vocabulary's test cases, for the AgentServer tests.
+pa_embed_text_file(
+    SerialProgramsLib
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source/Integrations/AgentServer/AgentInputTestCases.json
+    ${CMAKE_CURRENT_BINARY_DIR}/Generated/AgentServer_AgentInputTestCasesJson.cpp
+    "PokemonAutomation::AgentServer::agent_input_test_cases_json_text"
+)
 
 # Apply common properties to both targets
 apply_common_target_properties(SerialProgramsLib)

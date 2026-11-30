@@ -983,8 +983,14 @@ file(GLOB LIBRARY_SOURCES
     Source/Controllers/SerialPort/SerialPortPollerQt.cpp
     Source/Controllers/SerialPort/SerialPortPollerQt.h
     Source/Integrations/AgentServer/AgentServer_Backend.h
+    Source/Integrations/AgentServer/AgentServer_ConsoleTools.cpp
+    Source/Integrations/AgentServer/AgentServer_ConsoleTools.h
     Source/Integrations/AgentServer/AgentServer_Defaults.h
     Source/Integrations/AgentServer/AgentServer_FakeBackend.h
+    Source/Integrations/AgentServer/AgentServer_InputControl.cpp
+    Source/Integrations/AgentServer/AgentServer_InputControl.h
+    Source/Integrations/AgentServer/AgentServer_InputSteps.cpp
+    Source/Integrations/AgentServer/AgentServer_InputSteps.h
     Source/Integrations/AgentServer/AgentServer_McpServer.cpp
     Source/Integrations/AgentServer/AgentServer_McpServer.h
     Source/Integrations/AgentServer/AgentServer_ProgramBackend.cpp

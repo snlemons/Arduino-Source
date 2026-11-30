@@ -11,6 +11,7 @@
 #include "CommonFramework/GlobalSettingsPanel.h"
 #include "CommonFramework/Logging/Logger.h"
 #include "CommonFramework/Tools/GlobalThreadPools.h"
+#include "ControllerInput/ControllerInput.h"
 #include "Integrations/AgentServer/AgentServer_ProgramBackend.h"
 #include "AgentServiceSettings.h"
 #include "AgentServiceStatusText.h"
@@ -60,6 +61,10 @@ void AgentServiceManager::start(){
         *m_backend
     );
     m_service->add_listener(*this);
+    //  The user's keyboard and gamepad input ends the agent's direct inputs.
+    //  An observer, not a listener: it must not enable the controller input
+    //  (the gamepad's release gate counts the listeners).
+    global_input_add_observer(m_backend->user_input_observer());
     {
         std::lock_guard<Mutex> lg(m_lock);
         m_running = true;
@@ -87,6 +92,7 @@ void AgentServiceManager::stop(){
     m_service->stop();
     m_service->remove_listener(*this);
     m_service.reset();
+    global_input_remove_observer(m_backend->user_input_observer());
     m_backend.reset();
     m_settings.status.set_text(agent_status_html(AgentServiceStatus()));
 }

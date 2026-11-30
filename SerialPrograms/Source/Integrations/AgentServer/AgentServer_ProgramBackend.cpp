@@ -5,9 +5,19 @@
  */
 
 #include <chrono>
+#include <functional>
 #include <map>
+#include "Common/Cpp/Exceptions.h"
+#include "Common/Cpp/Logging/GlobalLogger.h"
+#include "Common/Cpp/Logging/LastLogTracker.h"
+#include "CommonFramework/ImageTypes/ImageRGB32.h"
 #include "CommonFramework/Panels/OptionsPanel.h"
+#include "CommonFramework/VideoPipeline/VideoFeed.h"
+#include "CommonTools/OCR/OCR_Routines.h"
+#include "Controllers/Controller.h"
+#include "Controllers/ControllerSession.h"
 #include "Integrations/ProgramTracker.h"
+#include "NintendoSwitch/Controllers/Procon/NintendoSwitch_ProController.h"
 #include "AllPanelLists.h"
 #include "AgentServer_ProgramBackend.h"
 
@@ -88,6 +98,63 @@ void control_program(
     }
 }
 
+
+//  The console of "program_id", if it is still the open program.
+uint64_t open_program_console(uint64_t program_id){
+    std::optional<std::pair<uint64_t, ProgramTrackingState>> program = open_tracked_program();
+    if (!program || program->first != program_id){
+        throw AgentToolError(PROGRAM_CHANGED_ERROR);
+    }
+    const std::vector<uint64_t>& consoles = program->second.console_ids;
+    const std::string name = program_name(program->second.program_name);
+    if (consoles.empty()){
+        throw AgentToolError(name + " has no console; open a program that runs on a Switch");
+    }
+    if (consoles.size() > 1){
+        throw AgentToolError(
+            name + " uses " + std::to_string(consoles.size()) + " consoles; "
+            "the agent API's console tools only work with single-console programs"
+        );
+    }
+    return consoles[0];
+}
+
+//  Runs "function" on the console of the open program "program_id", on
+//  this thread, through ProgramTracker::run_on_console(): without the
+//  tracker's lock, while the console is kept. Its Cancellable is cancelled
+//  if the console is being removed (e.g. its panel closes): pass it to
+//  controller commands, so they don't hold that up.
+void run_on_open_console(uint64_t program_id, const std::function<void(TrackableConsole&, Cancellable&)>& function){
+    uint64_t console = open_program_console(program_id);
+    std::string error = ProgramTracker::instance().run_on_console(console, function);
+    if (!error.empty()){
+        //  It is no longer tracked, or is being closed.
+        throw AgentToolError(PROGRAM_CHANGED_ERROR);
+    }
+}
+
+//  Runs "function" on the console's controller, through its session (as the
+//  Discord bot's button commands do), so it must only queue commands.
+void run_on_controller(TrackableConsole& console, const std::function<void(AbstractController&)>& function){
+    if (console.controllers() == 0){
+        throw AgentToolError("the program's console has no controller");
+    }
+    bool ran = false;
+    std::string error = console.controller(0).try_run<AbstractController>([&](AbstractController& controller){
+        ran = true;
+        function(controller);
+    });
+    if (!error.empty()){
+        throw AgentToolError(
+            "the controller didn't take it: \"" + error + "\". "
+            "switch_status shows the controller's state; if it isn't ready, ask the user to check it in the program's panel"
+        );
+    }
+    if (!ran){
+        throw AgentToolError("controller input is turned off in the program's panel; ask the user to turn it on");
+    }
+}
+
 }
 
 
@@ -138,7 +205,10 @@ void ProgramBackend::stop_program(uint64_t program_id){
 StateChangeSignal& ProgramBackend::program_state_changes(){
     return m_state_changes;
 }
+//  On the thread that changed the state, with that program's lock held: for
+//  a start, before its run begins (see AgentInputControl).
 void ProgramBackend::on_program_state_changed(){
+    m_input_control.on_program_state_changed();
     m_state_changes.notify();
 }
 
@@ -166,6 +236,115 @@ AgentProgramOptions ProgramBackend::set_options(const JsonObject& changes){
         throw rejected_options_error(errors);
     }
     return ret;
+}
+
+
+//  The video session's latest frame, as the Discord bot's screenshot command
+//  takes it, on this thread (the video session is thread-safe).
+std::shared_ptr<const ImageRGB32> ProgramBackend::console_frame(uint64_t program_id){
+    std::shared_ptr<const ImageRGB32> frame;
+    run_on_open_console(program_id, [&](TrackableConsole& console, Cancellable&){
+        frame = console.video_feed().snapshot().frame;
+    });
+    if (!frame || frame->width() == 0 || frame->height() == 0){
+        throw AgentToolError("there is no video; ask the user to select the capture card in the program's panel");
+    }
+    return frame;
+}
+
+AgentControllerStatus ProgramBackend::controller_status(uint64_t program_id){
+    AgentControllerStatus status;
+    try{
+        run_on_open_console(program_id, [&](TrackableConsole& console, Cancellable&){
+            run_on_controller(console, [&](AbstractController& controller){
+                status.ready = controller.is_ready();
+                status.name = controller.name();
+            });
+        });
+    }catch (const AgentToolError& e){
+        status.error = e.what();
+    }
+    if (status.error.empty() && !status.ready){
+        status.error = "the controller isn't ready (e.g. not connected); ask the user to check it in the program's panel";
+    }
+    return status;
+}
+
+//  The keyboard, the Discord bot and this queue commands on the controller
+//  from their own threads; its issue lock orders them. Each press is one
+//  queued command, so this holds that lock only to queue it, and the user's
+//  keyboard input always gets through (it replaces what is queued).
+bool ProgramBackend::press(uint64_t program_id, const InputStep& step, const ControllerGuard& guard){
+    bool queued = false;
+    run_on_open_console(program_id, [&](TrackableConsole& console, Cancellable& cancellable){
+        queued = guard([&]{
+            run_on_controller(console, [&](AbstractController& controller){
+                controller.cast_with_exception<NintendoSwitch::ProController>().issue_full_controller_state(
+                    &cancellable, true, Milliseconds(step.hold_ms),
+                    step.pressed.buttons, step.pressed.dpad,
+                    step.left_stick.value_or(JoystickPosition()),
+                    step.right_stick.value_or(JoystickPosition())
+                );
+            });
+        });
+    });
+    return queued;
+}
+
+bool ProgramBackend::release_controller(uint64_t program_id, const ControllerGuard& guard){
+    bool released = false;
+    run_on_open_console(program_id, [&](TrackableConsole& console, Cancellable&){
+        released = guard([&]{
+            run_on_controller(console, [](AbstractController& controller){
+                controller.cancel_all_commands();
+            });
+        });
+    });
+    return released;
+}
+
+std::string ProgramBackend::read_text(const ImageViewRGB32& image, Language language, TextLayout layout){
+    OCR::PageSegMode mode = OCR::PageSegMode::SINGLE_BLOCK;
+    switch (layout){
+    case TextLayout::BLOCK:
+        break;
+    case TextLayout::LINE:
+        mode = OCR::PageSegMode::SINGLE_LINE;
+        break;
+    case TextLayout::WORD:
+        mode = OCR::PageSegMode::SINGLE_WORD;
+        break;
+    }
+    try{
+        if (!OCR::ocr_language_available(language)){
+            throw AgentToolError(
+                "the OCR data for language '" + language_data(language).code + "' isn't installed; "
+                "ask the user to download it in SerialPrograms' Settings (resource downloads)"
+            );
+        }
+        return OCR::ocr_read(language, image, mode);
+    }catch (const Exception& e){
+        throw AgentToolError("OCR failed: " + e.message());
+    }
+}
+
+//  The app's log, as its log window shows it: the log users attach to
+//  error reports, so it isn't meant to hold secrets (the agent API never
+//  logs its token).
+std::vector<std::string> ProgramBackend::recent_log_lines(size_t count){
+    std::vector<std::string> ret;
+    for (LogLine& line : global_last_log_history().get_recent(count)){
+        ret.emplace_back(std::move(line.text));
+    }
+    return ret;
+}
+
+AgentInputControl& ProgramBackend::input_control(){
+    return m_input_control;
+}
+
+void ProgramBackend::UserInputObserver::run_controller_input(ControllerInputState& state){
+    m_control.on_user_input(state.is_neutral());
 }
 
 

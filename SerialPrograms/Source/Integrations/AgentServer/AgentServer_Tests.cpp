@@ -10,7 +10,11 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
+#include <exception>
 #include <functional>
+#include <map>
+#include <memory>
 #include <set>
 #include <stdexcept>
 #include <thread>
@@ -22,8 +26,17 @@
 #include "Common/Cpp/Options/SimpleIntegerOption.h"
 #include "Common/Cpp/ScopeExit.h"
 #include "Common/Cpp/TestRunners/UnitTestDatabase.h"
+#include "CommonFramework/AudioPipeline/AudioFeed.h"
+#include "CommonFramework/ImageTypes/ImageRGB32.h"
+#include "CommonFramework/Logging/Logger.h"
+#include "CommonFramework/VideoPipeline/VideoFeed.h"
+#include "ControllerInput/ControllerInput.h"
+#include "ControllerInput/Keyboard/KeyboardInput_State.h"
 #include "Integrations/ProgramTracker.h"
+#include "NintendoSwitch/Controllers/NintendoSwitch_ControllerButtons.h"
 #include "VideoGames/PokemonLZA/Programs/PokemonLZA_FastTravelTo.h"
+#include "AgentServer_ConsoleTools.h"
+#include "AgentServer_InputSteps.h"
 #include "AgentServer_ProgramBackend.h"
 #include "AgentServer_TestHarness.h"
 #include "AgentServer_Tests.h"
@@ -1565,6 +1578,721 @@ void test_fast_travel_production_backend(Logger& logger, ThreadPool& thread_pool
 }
 
 
+//  ---- The console tools: screenshots, OCR, direct inputs and logs ----
+
+
+//  The image block that follows a result's text block: a PNG.
+void check_png_image(const json& result){
+    test_check(result["content"].size() == 2, "Expected a text block and an image block: " + result.dump().substr(0, 500));
+    const json& image = result["content"][1];
+    test_check(image["type"] == "image" && image["mimeType"] == "image/png", "Not a PNG image block: " + image.dump().substr(0, 300));
+    //  "\x89PNG\r\n\x1a\n" in base64.
+    test_check(image["data"].get<std::string>().starts_with("iVBORw0KGgo"), "The image data isn't a base64 PNG.");
+}
+
+void check_screenshot_size(const json& fields, size_t width, size_t height){
+    const json& screenshot = fields["screenshot"];
+    test_check(screenshot["width"] == width && screenshot["height"] == height, "Wrong screenshot size: " + fields.dump());
+    test_check(
+        screenshot["frame_width"] == FakeAgentBackend::FAKE_FRAME_WIDTH && screenshot["frame_height"] == FakeAgentBackend::FAKE_FRAME_HEIGHT,
+        "Wrong frame size: " + fields.dump()
+    );
+}
+
+//  Calls a tool that must succeed and return a screenshot; returns its structuredContent.
+json call_ok_with_image(McpTestClient& client, const std::string& tool, const json& arguments){
+    json result = client.call_tool(tool, arguments);
+    test_check(!result["isError"].get<bool>(), tool + " failed: " + result_text(result));
+    check_png_image(result);
+    test_check(json::parse(result_text(result)) == result["structuredContent"], tool + ": the text content doesn't match structuredContent.");
+    return result["structuredContent"];
+}
+
+std::string tool_description(const std::string& name){
+    for (const AgentToolDefinition& tool : app_tool_definitions().tools()){
+        if (tool.name == name){
+            return tool.description;
+        }
+    }
+    return "";
+}
+
+
+//  AgentInputTestCases.json, PR #1519's cases for the input vocabulary.
+void test_input_step_cases(Logger&, ThreadPool&){
+    json cases = json::parse(agent_input_test_cases_json_text());
+    auto check_error = [](const json& item, const std::function<void()>& parse){
+        try{
+            parse();
+        }catch (const InputError& e){
+            test_check(std::string(e.what()).find(item["error"].get<std::string>()) != std::string::npos, "Wrong error for " + item.dump() + ": " + e.what());
+            return;
+        }
+        test_check(false, "No error for " + item.dump());
+    };
+    for (const json& item : cases["buttons"]){
+        if (item.contains("error")){
+            check_error(item, [&]{ parse_buttons(item["input"]); });
+            continue;
+        }
+        ParsedButtons buttons = parse_buttons(item["input"]);
+        test_check(
+            (uint64_t)buttons.buttons == item["bitfield"].get<uint64_t>() && (uint64_t)buttons.dpad == item["dpad"].get<uint64_t>(),
+            "Wrong buttons for " + item.dump()
+        );
+    }
+    for (const json& item : cases["sticks"]){
+        if (item.contains("error")){
+            check_error(item, [&]{ parse_stick(item["input"]); });
+            continue;
+        }
+        JoystickPosition stick = parse_stick(item["input"]);
+        test_check(
+            std::abs(stick.x - item["x"].get<double>()) < 1e-9 && std::abs(stick.y - item["y"].get<double>()) < 1e-9,
+            "Wrong stick position for " + item.dump()
+        );
+    }
+    for (const json& item : cases["steps"]){
+        if (item.contains("error")){
+            check_error(item, [&]{ parse_step(item["input"]); });
+            continue;
+        }
+        test_check(parse_step(item["input"]).duration_ms() == item["duration_ms"].get<uint64_t>(), "Wrong duration for " + item.dump());
+    }
+}
+
+
+//  screenshot returns a PNG image of the open program's console, cropped
+//  and scaled as asked; it works while a program runs.
+void test_screenshot(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    call_fails(client, "screenshot", json::object(), "no program is open");
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+
+    check_screenshot_size(call_ok_with_image(client, "screenshot", json::object()), 400, 200);
+    json cropped = call_ok_with_image(client, "screenshot", {{"box", {0.25, 0.5, 0.5, 0.25}}});
+    check_screenshot_size(cropped, 200, 50);
+    test_check(cropped["screenshot"]["box"] == json({0.25, 0.5, 0.5, 0.25}), "The box isn't returned: " + cropped.dump());
+    check_screenshot_size(call_ok_with_image(client, "screenshot", {{"max_width", 100}}), 100, 50);
+
+    call_fails(client, "screenshot", {{"box", {0.75, 0, 0.5, 0.5}}}, "isn't inside the screen");
+    call_fails(client, "screenshot", {{"box", {0.5, 0.5}}}, "box");
+
+    fixture.backend.set_program_state(ProgramState::RUNNING);
+    check_screenshot_size(call_ok_with_image(client, "screenshot", json::object()), 400, 200);
+
+    fixture.backend.set_frame(nullptr);
+    call_fails(client, "screenshot", json::object(), "there is no video; ask the user to select the capture card");
+}
+
+
+//  read_text reads the region given by "box" with the backend's OCR.
+void test_read_text(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+    fixture.backend.set_text("  Sit on the bench?\n");
+
+    json result = call_ok(client, "read_text", {{"box", {0.25, 0.5, 0.5, 0.25}}, {"mode", "line"}, {"language", "jpn"}});
+    test_check(result["text"] == "Sit on the bench?", "Wrong text: " + result.dump());
+    test_check(result["width"] == 200 && result["height"] == 50 && result["mode"] == "line", "Wrong region or mode: " + result.dump());
+    std::vector<FakeAgentBackend::FakeTextRead> reads = fixture.backend.text_reads();
+    test_check(reads.size() == 1, "The OCR wasn't asked once.");
+    test_check(reads[0].width == 200 && reads[0].height == 50, "The OCR didn't get the region.");
+    test_check(reads[0].language == Language::Japanese && reads[0].layout == TextLayout::LINE, "The OCR got the wrong language or layout.");
+
+    //  Defaults: the whole screen, English, a block of text.
+    fixture.backend.set_text("");
+    result = call_ok(client, "read_text", json::object());
+    test_check(result["text"] == "" && result["box"].is_null() && result["width"] == 400, "Wrong result: " + result.dump());
+    reads = fixture.backend.text_reads();
+    test_check(reads.back().language == Language::English && reads.back().layout == TextLayout::BLOCK, "Wrong defaults.");
+
+    call_fails(client, "read_text", {{"language", "klingon"}}, "language");
+    call_fails(client, "read_text", {{"mode", "sparse"}}, "mode");
+}
+
+
+//  wait_and_observe waits, then returns a screenshot.
+void test_wait_and_observe(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+
+    WallClock start = current_time();
+    json result = call_ok_with_image(client, "wait_and_observe", {{"duration_ms", 300}, {"box", {0, 0, 0.5, 0.5}}});
+    double waited = seconds_since(start);
+    test_check(waited >= 0.29 && waited < 10, "wait_and_observe didn't wait: " + std::to_string(waited) + " s");
+    test_check(result["waited_ms"] == 300, "No waited_ms: " + result.dump());
+    check_screenshot_size(result, 200, 100);
+    test_check(fixture.backend.presses().empty(), "wait_and_observe pressed something.");
+}
+
+
+//  switch_status shows the console and whether inputs would be sent.
+void test_switch_status(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    call_fails(client, "switch_status", json::object(), "no program is open");
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+
+    json status = call_ok(client, "switch_status");
+    test_check(status["program"] == BENCH_SIT && status["state"] == "stopped", "Wrong program: " + status.dump());
+    test_check(status["inputs_allowed"] == true && status["inputs_refused_because"].is_null(), "Inputs should be allowed: " + status.dump());
+    test_check(status["agent_inputs_running"] == false, "No inputs are running: " + status.dump());
+    test_check(status["controller"]["ready"] == true && status["controller"]["name"] == "Fake Controller", "Wrong controller: " + status.dump());
+    test_check(status["video"]["available"] == true && status["video"]["width"] == 400, "Wrong video: " + status.dump());
+    test_check(status["limits"]["max_input_ms"] == MAX_INPUT_MS, "Wrong limits: " + status.dump());
+
+    fixture.backend.set_program_state(ProgramState::RUNNING);
+    fixture.backend.set_frame(nullptr);
+    status = call_ok(client, "switch_status");
+    test_check(status["inputs_allowed"] == false, "Inputs should be refused while running: " + status.dump());
+    test_check(status["inputs_refused_because"].get<std::string>().find("is running") != std::string::npos, "No reason: " + status.dump());
+    test_check(status["video"]["available"] == false && status["video"]["error"].get<std::string>().find("no video") != std::string::npos, "Wrong video: " + status.dump());
+}
+
+
+//  get_logs returns the last lines of the log, at most "count".
+void test_get_logs(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    fixture.backend.set_log_lines({"one", "two", "three", "four"});
+
+    json result = call_ok(client, "get_logs", {{"count", 3}});
+    test_check(result["lines"] == json({"two", "three", "four"}) && result["count"] == 3, "Wrong lines: " + result.dump());
+    test_check(call_ok(client, "get_logs")["count"] == 4, "The default count isn't 30.");
+    call_fails(client, "get_logs", {{"count", 501}}, "count");
+}
+
+
+//  press_buttons, move_stick and run_inputs send their presses to the open
+//  program's console at the times the steps give, then return a screenshot
+//  (unless observe is false).
+void test_direct_inputs(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    call_fails(client, "press_buttons", {{"buttons", "A"}}, "no program is open");
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+
+    json pressed = call_ok_with_image(client, "press_buttons", {{"buttons", "A"}, {"hold_ms", 100}, {"release_ms", 100}, {"repeat", 3}, {"settle_ms", 0}});
+    test_check(pressed["presses"] == 3 && pressed["input_ms"] == 600 && pressed["done"] == "press A x3", "Wrong result: " + pressed.dump());
+    std::vector<FakeAgentBackend::FakePress> presses = fixture.backend.presses();
+    test_check(presses.size() == 3, "Expected 3 presses, got " + std::to_string(presses.size()));
+    for (size_t c = 0; c < presses.size(); c++){
+        test_check(presses[c].step.pressed.buttons == NintendoSwitch::BUTTON_A && presses[c].step.hold_ms == 100, "Wrong press.");
+        if (c > 0){
+            double gap = std::chrono::duration<double>(presses[c].time - presses[c - 1].time).count();
+            test_check(gap >= 0.18, "The presses aren't 200 ms apart: " + std::to_string(gap) + " s");
+        }
+    }
+    test_check(fixture.logger.contains("[AgentServer] Tool call: press_buttons"), "The inputs weren't logged.");
+
+    json moved = call_ok(client, "move_stick", {{"direction", "up"}, {"duration_ms", 200}, {"buttons", "B"}, {"observe", false}});
+    test_check(moved["presses"] == 1 && !moved.contains("screenshot"), "Wrong result: " + moved.dump());
+    presses = fixture.backend.presses();
+    const InputStep& walk = presses.back().step;
+    test_check(
+        walk.left_stick && walk.left_stick->y == 1.0 && walk.pressed.buttons == NintendoSwitch::BUTTON_B && walk.hold_ms == 200,
+        "move_stick sent the wrong press."
+    );
+
+    json ran = call_ok_with_image(client, "run_inputs", {
+        {"steps", {{{"buttons", "DOWN"}, {"repeat", 2}}, {{"wait_ms", 100}}, {{"buttons", "A"}}}},
+        {"settle_ms", 0},
+    });
+    test_check(ran["presses"] == 3 && ran["input_ms"] == 580, "Wrong result: " + ran.dump());
+    presses = fixture.backend.presses();
+    test_check(presses.size() == 7 && presses[4].step.pressed.dpad == NintendoSwitch::DPAD_DOWN, "run_inputs sent the wrong presses.");
+
+    call_fails(client, "press_buttons", {{"buttons", "Q"}}, "Unknown button \"Q\"");
+    call_fails(client, "run_inputs", {{"steps", {{{"buttons", "A"}}, {{"buttons", "up+down"}}}}}, "steps[1]: Contradictory");
+    call_fails(client, "move_stick", {{"direction", "sideways"}}, "Unknown stick direction");
+    test_check(fixture.backend.presses().size() == 7, "Bad inputs sent presses.");
+}
+
+
+//  Direct inputs are refused while the open program runs or stops, with
+//  the reason; once it has stopped (or while it loads), they are sent.
+void test_direct_inputs_refused_while_running(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+    json press = {{"buttons", "A"}, {"observe", false}};
+
+    fixture.backend.set_program_state(ProgramState::RUNNING);
+    call_fails(client, "press_buttons", press, "program '" + BENCH_SIT + "' is running, so direct inputs are refused: the program is using the controller");
+    call_fails(client, "move_stick", {{"direction", "up"}}, "is running, so direct inputs are refused");
+    call_fails(client, "run_inputs", {{"steps", {{{"buttons", "A"}}}}}, "stop it (stop_program), then send them again");
+    fixture.backend.set_program_state(ProgramState::STOPPING);
+    call_fails(client, "press_buttons", press, "program '" + BENCH_SIT + "' is stopping, so direct inputs are refused");
+    test_check(fixture.backend.presses().empty(), "Inputs were sent while the program ran.");
+
+    fixture.backend.set_program_state(ProgramState::STOPPED);
+    call_ok(client, "press_buttons", press);
+    fixture.backend.set_program_state(ProgramState::NOT_READY);
+    call_ok(client, "press_buttons", press);
+    test_check(fixture.backend.presses().size() == 2, "Inputs weren't sent while the program was stopped.");
+}
+
+
+//  A sequence over the per-call cap is refused before anything is sent; the
+//  descriptions give the cap.
+void test_direct_input_cap(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+
+    const std::string cap = std::to_string(MAX_INPUT_MS) + " ms";
+    call_fails(client, "run_inputs", {{"steps", {{{"buttons", "A"}}, {{"wait_ms", MAX_INPUT_MS}}}}}, "these inputs last " + std::to_string(MAX_INPUT_MS + 160) + " ms, over the limit of " + cap + " per call, so nothing was sent");
+    call_fails(client, "press_buttons", {{"buttons", "A"}, {"hold_ms", 1000}, {"release_ms", 0}, {"repeat", 31}}, "over the limit of " + cap);
+
+    //  No duration may be over the cap: the schema says so, and parse_step()
+    //  checks it before any arithmetic (AgentInputTestCases.json), so huge
+    //  values can't wrap around the sum.
+    const std::string max = "must be <= " + std::to_string(MAX_INPUT_MS);
+    const uint64_t huge = (uint64_t)1 << 62;
+    call_fails(client, "run_inputs", {{"steps", {{{"buttons", "A"}, {"hold_ms", huge}, {"release_ms", huge}, {"repeat", 2}}}}}, "steps[0].hold_ms " + max);
+    call_fails(client, "run_inputs", {{"steps", {{{"wait_ms", 1e30}}}}}, "steps[0].wait_ms " + max);
+    call_fails(client, "press_buttons", {{"buttons", "A"}, {"release_ms", MAX_INPUT_MS + 1}}, "release_ms " + max);
+    call_fails(client, "move_stick", {{"direction", "up"}, {"duration_ms", huge}}, "duration_ms " + max);
+    call_fails(client, "run_inputs", {{"steps", {{{"buttons", "A"}, {"hold_ms", 2.5}}}}}, "steps[0].hold_ms must be an integer");
+    test_check(fixture.backend.presses().empty(), "Inputs over the cap were sent.");
+
+    for (const char* tool : {"press_buttons", "move_stick", "run_inputs"}){
+        test_check(tool_description(tool).find(cap) != std::string::npos, std::string(tool) + "'s description doesn't give the cap, " + cap + ".");
+    }
+}
+
+
+//  Sends a long run_inputs on the pool: 20 presses, 500 ms apart.
+AsyncTask send_long_inputs(ThreadPool& thread_pool, McpTestClient& client, json& result){
+    return thread_pool.dispatch_now_blocking([&]{
+        result = client.call_tool("run_inputs", {
+            {"steps", {{{"buttons", "A"}, {"hold_ms", 200}, {"release_ms", 300}, {"repeat", 20}}}},
+            {"observe", false},
+        });
+    });
+}
+
+//  Waits until the fake has seen "count" presses.
+void wait_for_presses(const FakeAgentBackend& backend, size_t count){
+    test_check(poll_until([&]{ return backend.presses().size() >= count; }), "The inputs didn't begin.");
+}
+
+
+//  cancel_all_commands_blocking ends the input call in flight at once and
+//  releases the controller; without one, it only releases it; while a
+//  program runs, it leaves the controller alone.
+void test_cancel_direct_inputs(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    McpTestClient canceller = fixture.make_client();
+    client.initialize();
+    canceller.initialize();
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+
+    json inputs;
+    AsyncTask task = send_long_inputs(thread_pool, client, inputs);
+    wait_for_presses(fixture.backend, 1);
+    test_check(call_ok(canceller, "switch_status")["agent_inputs_running"] == true, "switch_status doesn't show the inputs.");
+
+    WallClock start = current_time();
+    json cancelled = call_ok(canceller, "cancel_all_commands_blocking");
+    double cancelling = seconds_since(start);
+    WallClock cancelled_at = current_time();
+    task.wait_and_rethrow_exceptions();
+    double ended = seconds_since(start);
+    test_check(cancelled["cancelled_agent_inputs"] == true && cancelled["controller_released"] == true, "Wrong result: " + cancelled.dump());
+    test_check(cancelling < 2 && ended < 2, "The cancel wasn't immediate: " + std::to_string(cancelling) + " s, inputs ended after " + std::to_string(ended) + " s");
+    test_check(inputs["isError"] == true, "The cancelled inputs didn't fail: " + inputs.dump());
+    test_check(result_text(inputs).find("(the rest were not sent), because cancel_all_commands_blocking was called") != std::string::npos, "Wrong error: " + result_text(inputs));
+    std::vector<FakeAgentBackend::FakePress> presses = fixture.backend.presses();
+    test_check(presses.size() < 5, "Too many presses were sent: " + std::to_string(presses.size()));
+    test_check(presses.back().time <= cancelled_at, "A press was sent after the cancel returned.");
+    test_check(fixture.backend.release_controller_calls == 1, "The controller wasn't released once.");
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    test_check(fixture.backend.presses().size() == presses.size(), "Presses were sent after the cancel.");
+
+    //  Nothing in flight: it only releases the controller.
+    cancelled = call_ok(canceller, "cancel_all_commands_blocking");
+    test_check(cancelled["cancelled_agent_inputs"] == false && cancelled["controller_released"] == true, "Wrong result: " + cancelled.dump());
+    test_check(fixture.backend.release_controller_calls == 2, "The controller wasn't released.");
+    call_ok(client, "press_buttons", {{"buttons", "A"}, {"observe", false}});
+
+    //  A running program's inputs are left alone.
+    fixture.backend.set_program_state(ProgramState::RUNNING);
+    cancelled = call_ok(canceller, "cancel_all_commands_blocking");
+    test_check(cancelled["controller_released"] == false, "A running program's controller was released: " + cancelled.dump());
+    test_check(cancelled["note"].get<std::string>().find("its own inputs were left alone") != std::string::npos, "Wrong note: " + cancelled.dump());
+    test_check(fixture.backend.release_controller_calls == 2, "A running program's controller was released.");
+}
+
+
+//  The agent can't start a program while its inputs are being sent, and a
+//  program that starts anyway (from the GUI) stops the inputs at once.
+//  Only one input call runs at a time.
+void test_direct_inputs_and_program_start(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    McpTestClient other = fixture.make_client();
+    client.initialize();
+    other.initialize();
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+
+    json inputs;
+    AsyncTask task = send_long_inputs(thread_pool, client, inputs);
+    wait_for_presses(fixture.backend, 1);
+    call_fails(other, "start_program", json::object(), "your direct inputs (press_buttons, move_stick or run_inputs) are still being sent");
+    test_check(fixture.backend.start_program_calls == 0, "The program was asked to start during the inputs.");
+    call_fails(other, "press_buttons", {{"buttons", "B"}}, "another direct-input call is still running");
+
+    //  The user starts the program from the GUI.
+    WallClock start = current_time();
+    fixture.backend.set_program_state(ProgramState::RUNNING);
+    WallClock started_at = current_time();
+    task.wait_and_rethrow_exceptions();
+    test_check(seconds_since(start) < 2, "The inputs didn't stop when the program started.");
+    test_check(result_text(inputs).find("program '" + BENCH_SIT + "' started, so the program has the controller") != std::string::npos, "Wrong error: " + result_text(inputs));
+    test_check(fixture.backend.presses().back().time <= started_at, "A press was sent after the program started.");
+    test_check(fixture.backend.release_controller_calls == 0, "The running program's controller was released.");
+
+    //  Once the inputs are done, the agent can start the program.
+    fixture.backend.set_program_state(ProgramState::STOPPED);
+    check_changed(call_ok(other, "start_program"), true);
+}
+
+
+//  Stopping the service ends an input call at once.
+void test_direct_inputs_service_stop(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+
+    AsyncTask task = thread_pool.dispatch_now_blocking([&]{
+        try{
+            client.call_tool("run_inputs", {{"steps", {{{"buttons", "A"}, {"hold_ms", 200}, {"release_ms", 300}, {"repeat", 20}}}}});
+        }catch (const std::exception&){
+            //  The connection closes when the service stops.
+        }
+    });
+    wait_for_presses(fixture.backend, 1);
+    WallClock start = current_time();
+    fixture.service.stop();
+    double stopping = seconds_since(start);
+    task.wait_and_rethrow_exceptions();
+    test_check(stopping < 5, "Stopping the service waited for the inputs: " + std::to_string(stopping) + " s");
+    test_check(fixture.backend.presses().size() < 5, "The inputs went on.");
+    test_check(fixture.backend.release_controller_calls == 1, "The controller wasn't released.");
+}
+
+
+//  A program that starts (from the GUI or Discord) while the agent holds a
+//  long press ends the call at once; nothing more is queued, and the
+//  controller is left to the program, whose run begins by cancelling what
+//  was queued (ConsoleProgramSession::internal_run_program()).
+void test_direct_inputs_program_start_mid_hold(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+
+    json inputs;
+    AsyncTask task = thread_pool.dispatch_now_blocking([&]{
+        inputs = client.call_tool("move_stick", {{"direction", "up"}, {"duration_ms", 20000}, {"observe", false}});
+    });
+    wait_for_presses(fixture.backend, 1);
+    WallClock start = current_time();
+    fixture.backend.set_program_state(ProgramState::RUNNING);
+    task.wait_and_rethrow_exceptions();
+    test_check(seconds_since(start) < 2, "The hold didn't end when the program started.");
+    test_check(result_text(inputs).find("program '" + BENCH_SIT + "' started, so the program has the controller") != std::string::npos, "Wrong error: " + result_text(inputs));
+    test_check(fixture.backend.presses().size() == 1 && fixture.backend.release_controller_calls == 0, "The program's controller was touched.");
+}
+
+
+//  The user's keyboard or gamepad input ends the agent's input call at once,
+//  without touching the controller, and refuses its inputs until the user
+//  has left the controls alone for USER_CONTROL_TIMEOUT.
+void test_user_takeover(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    McpTestClient other = fixture.make_client();
+    client.initialize();
+    other.initialize();
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+
+    json inputs;
+    AsyncTask task = send_long_inputs(thread_pool, client, inputs);
+    wait_for_presses(fixture.backend, 1);
+    WallClock start = current_time();
+    fixture.backend.user_input(false);
+    WallClock took_over = current_time();
+    task.wait_and_rethrow_exceptions();
+    test_check(seconds_since(start) < 2, "The inputs didn't stop when the user took over.");
+    test_check(
+        result_text(inputs).find("(the rest were not sent), because the user took control of the controller") != std::string::npos,
+        "Wrong error: " + result_text(inputs)
+    );
+    test_check(fixture.backend.presses().back().time <= took_over, "A press was sent after the user took over.");
+    test_check(fixture.backend.release_controller_calls == 0, "The user's input was cancelled.");
+
+    json press = {{"buttons", "A"}, {"observe", false}};
+    call_fails(other, "press_buttons", press, "the user has taken control of the controller (they are using the keyboard");
+    call_fails(other, "press_buttons", press, "tell the user, and wait until they hand control back to you; don't resume on your own");
+    json status = call_ok(other, "switch_status");
+    test_check(status["user_has_control"] == true && status["inputs_allowed"] == false, "Wrong status: " + status.dump());
+    test_check(status["limits"]["user_control_timeout_s"] == USER_CONTROL_TIMEOUT.count(), "Wrong limits: " + status.dump());
+    json cancelled = call_ok(other, "cancel_all_commands_blocking");
+    test_check(cancelled["controller_released"] == false && cancelled["note"] == "the user has control of the controller, so it was left alone", "Wrong result: " + cancelled.dump());
+
+    //  They let go; they keep control for the timeout.
+    fixture.backend.user_input(true);
+    WallClock released_at = current_time();
+    call_fails(other, "press_buttons", press, "until they have left the controls alone for " + std::to_string(USER_CONTROL_TIMEOUT.count()) + " s");
+    std::this_thread::sleep_until(released_at + USER_CONTROL_TIMEOUT + std::chrono::milliseconds(200));
+    call_ok(other, "press_buttons", press);
+    test_check(call_ok(other, "switch_status")["user_has_control"] == false, "The user still has control.");
+
+    std::string instructions = app_tool_definitions().instructions();
+    test_check(instructions.find("If a tool says the user has taken control, stop sending inputs") != std::string::npos, "The instructions don't say to stop on a takeover.");
+}
+
+
+//  A press being queued holds no lock: the user's input doesn't wait for it,
+//  and a program start waits for it to be queued, then ends the call, so no
+//  press is queued after the start's state change returns.
+void test_direct_inputs_slow_controller(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+    fixture.backend.press_delay = std::chrono::milliseconds(500);
+
+    json inputs;
+    AsyncTask task = send_long_inputs(thread_pool, client, inputs);
+    test_check(poll_until([&]{ return fixture.backend.presses_started == 1; }), "The first press didn't begin.");
+    WallClock start = current_time();
+    fixture.backend.set_program_state(ProgramState::RUNNING);
+    double starting = seconds_since(start);
+    WallClock started_at = current_time();
+    task.wait_and_rethrow_exceptions();
+    std::vector<FakeAgentBackend::FakePress> presses = fixture.backend.presses();
+    test_check(presses.size() == 1, "Expected the one press in flight, got " + std::to_string(presses.size()));
+    test_check(presses[0].time <= started_at, "A press was queued after the start returned.");
+    test_check(starting >= 0.2 && starting < 2, "The start didn't wait for the press being queued: " + std::to_string(starting) + " s");
+    test_check(result_text(inputs).find("started, so the program has the controller") != std::string::npos, "Wrong error: " + result_text(inputs));
+
+    //  The user's input never waits for a slow press.
+    fixture.backend.set_program_state(ProgramState::STOPPED);
+    task = send_long_inputs(thread_pool, client, inputs);
+    test_check(poll_until([&]{ return fixture.backend.presses_started == 2; }), "The second call's press didn't begin.");
+    start = current_time();
+    fixture.backend.user_input(false);
+    double taking_over = seconds_since(start);
+    task.wait_and_rethrow_exceptions();
+    test_check(taking_over < 0.1, "The user's input waited for the agent's press: " + std::to_string(taking_over) + " s");
+    test_check(result_text(inputs).find("the user took control of the controller") != std::string::npos, "Wrong error: " + result_text(inputs));
+}
+
+
+//  An input source tells its observers (the agent API's takeover watch)
+//  about every input, but observers don't count as listeners, so they don't
+//  enable inputs: the gamepad's release gate (GamepadInputGate) only arms
+//  while a controller listens.
+class TestInputSource : public ControllerInputSource{
+public:
+    virtual void stop() noexcept override{}
+    virtual void clear_state() override{}
+    void send(ControllerInputState& state){
+        report_input(state);
+    }
+};
+struct CountingInputListener : public ControllerInputListener{
+    virtual void run_controller_input(ControllerInputState&) override{
+        count++;
+    }
+    size_t count = 0;
+};
+void test_input_observers(Logger&, ThreadPool&){
+    TestInputSource source;
+    CountingInputListener observer;
+    CountingInputListener listener;
+    KeyboardInputState keys;
+    keys.add(KeyboardKey::KEY_A);
+
+    source.add_observer(observer);
+    test_check(!source.has_listeners(), "An observer counts as a listener.");
+    source.send(keys);
+    test_check(observer.count == 1, "The observer wasn't told.");
+
+    source.add_listener(listener);
+    test_check(source.has_listeners(), "The listener doesn't count.");
+    source.send(keys);
+    test_check(observer.count == 2 && listener.count == 1, "Not both were told.");
+    source.remove_listener(listener);
+    test_check(!source.has_listeners(), "The removed listener still counts.");
+    source.remove_observer(observer);
+    source.send(keys);
+    test_check(observer.count == 2, "A removed observer was told.");
+}
+
+
+//  When the controller fails a press, the error says so and how many were
+//  sent, and also why it couldn't then be released.
+void test_direct_input_controller_errors(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+    json press = {{"buttons", "A"}, {"repeat", 2}, {"observe", false}};
+
+    fixture.backend.set_controller_errors("the controller isn't connected", "");
+    call_fails(client, "press_buttons", press, "the controller isn't connected (0 of 2 presses were sent). The controller was released.");
+    fixture.backend.set_controller_errors("the controller isn't connected", PROGRAM_CHANGED_ERROR);
+    call_fails(client, "press_buttons", press, "the controller isn't connected (0 of 2 presses were sent). The controller couldn't be released: " + PROGRAM_CHANGED_ERROR);
+}
+
+
+//  A console as the program tracker sees it: video frames from an image,
+//  and no controller.
+class TrackedTestConsole final : public TrackableConsole, private VideoFeed, private AudioFeed{
+public:
+    TrackedTestConsole(uint64_t program_id, size_t width, size_t height)
+        : m_frame(width, height)
+        , m_id(ProgramTracker::instance().add_console(program_id, *this))
+    {
+        m_frame.fill(0xff000000);
+    }
+    ~TrackedTestConsole(){
+        ProgramTracker::instance().remove_console(m_id);
+    }
+
+    virtual VideoFeed& video_feed() noexcept override{ return *this; }
+    virtual AudioFeed& audio_feed() noexcept override{ return *this; }
+    virtual size_t controllers() const noexcept override{ return 0; }
+    virtual ControllerSession& controller(size_t) noexcept override{ std::terminate(); }
+
+private:
+    virtual void add_frame_listener(VideoFrameListener&) override{}
+    virtual void remove_frame_listener(VideoFrameListener&) override{}
+    virtual void reset() override{}
+    virtual VideoSnapshot snapshot_latest_blocking() override{ return VideoSnapshot(m_frame.copy(), current_time()); }
+    virtual VideoSnapshot snapshot_recent_nonblocking(WallClock) override{ return snapshot_latest_blocking(); }
+    virtual double fps_source() const override{ return 30; }
+    virtual double fps_display() const override{ return 30; }
+    virtual std::vector<AudioSpectrum> spectrums_since(uint64_t) override{ return {}; }
+    virtual std::vector<AudioSpectrum> spectrums_latest(size_t) override{ return {}; }
+    virtual void add_overlay(uint64_t, size_t, Color) override{}
+
+    ImageRGB32 m_frame;
+    const uint64_t m_id;
+};
+
+
+//  The tracker's only console of program "program_id".
+uint64_t program_status_console(uint64_t program_id){
+    std::map<uint64_t, ProgramTrackingState> programs = ProgramTracker::instance().all_programs();
+    auto iter = programs.find(program_id);
+    test_check(iter != programs.end() && iter->second.console_ids.size() == 1, "The test program has no console.");
+    return iter->second.console_ids[0];
+}
+
+//  The production backend's console tools, through the program tracker:
+//  screenshots of the open program's console, clear errors without a
+//  console or controller, and the app's log. Uses the tracker singleton,
+//  so it runs in test_production_backend_with_tracker(), not on its own.
+void test_console_tools_production_backend(Logger& logger, ThreadPool& thread_pool){
+    CapturingLogger log(logger);
+    ProgramBackend backend;
+    AgentService service(log, thread_pool, backend);
+    start_on_free_port(service, AgentServiceFixture::default_config());
+    McpTestClient client(thread_pool, service.status().port, TEST_ACCESS_TOKEN);
+    client.initialize();
+    {
+        TrackedTestProgram program(BENCH_SIT, ProgramState::STOPPED);
+        call_fails(client, "screenshot", json::object(), "program '" + BENCH_SIT + "' has no console");
+        call_fails(client, "press_buttons", {{"buttons", "A"}}, "has no console");
+
+        TrackedTestConsole console(program.id(), 320, 180);
+        json result = client.call_tool("screenshot", {{"box", {0, 0, 0.5, 1}}});
+        test_check(!result["isError"].get<bool>(), "screenshot failed: " + result_text(result));
+        check_png_image(result);
+        test_check(result["structuredContent"]["screenshot"]["width"] == 160 && result["structuredContent"]["screenshot"]["frame_height"] == 180, "Wrong screenshot: " + result.dump().substr(0, 500));
+
+        json status = call_ok(client, "switch_status");
+        test_check(status["video"]["available"] == true && status["video"]["width"] == 320, "Wrong video: " + status.dump());
+        test_check(status["controller"]["ready"] == false && status["controller"]["error"].get<std::string>().find("has no controller") != std::string::npos, "Wrong controller: " + status.dump());
+
+        call_fails(client, "press_buttons", {{"buttons", "A"}, {"observe", false}}, "the program's console has no controller (0 of 1 presses were sent). The controller couldn't be released: the program's console has no controller");
+        json cancelled = call_ok(client, "cancel_all_commands_blocking");
+        test_check(
+            cancelled["controller_released"] == false && cancelled["note"].get<std::string>().find("the controller wasn't released") != std::string::npos,
+            "Wrong result: " + cancelled.dump()
+        );
+
+        program.set_state(ProgramState::RUNNING);
+        call_fails(client, "press_buttons", {{"buttons", "A"}}, "is running, so direct inputs are refused");
+        program.set_state(ProgramState::STOPPED);
+
+        //  The user's keyboard input, as the app's input tracker reports it.
+        KeyboardInputState keys;
+        keys.add(KeyboardKey::KEY_A);
+        backend.user_input_observer().run_controller_input(keys);
+        call_fails(client, "press_buttons", {{"buttons", "A"}}, "the user has taken control of the controller");
+        test_check(call_ok(client, "switch_status")["user_has_control"] == true, "switch_status doesn't show the user's control.");
+    }
+    {
+        //  Removing a console (its panel closing, or a multi-console program
+        //  changing its number of consoles) cancels a run_on_console() call
+        //  on it, and waits for that call, before the console goes away.
+        TrackedTestProgram program(BENCH_SIT, ProgramState::STOPPED);
+        std::unique_ptr<TrackedTestConsole> console = std::make_unique<TrackedTestConsole>(program.id(), 64, 32);
+        uint64_t console_id = program_status_console(program.id());
+        std::atomic<bool> running{false};
+        std::atomic<bool> saw_cancel{false};
+        std::atomic<bool> returned{false};
+        AsyncTask run = thread_pool.dispatch_now_blocking([&]{
+            std::string error = ProgramTracker::instance().run_on_console(console_id, [&](TrackableConsole&, Cancellable& cancellable){
+                running = true;
+                poll_until([&]{ return cancellable.cancelled(); });
+                saw_cancel = cancellable.cancelled();
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                returned = true;
+            });
+            test_check(error.empty(), "run_on_console failed: " + error);
+        });
+        test_check(poll_until([&]{ return running.load(); }), "The run_on_console() call didn't begin.");
+        WallClock start = current_time();
+        console.reset();
+        double removing = seconds_since(start);
+        test_check(returned, "The console was removed while a run_on_console() call was still using it.");
+        run.wait_and_rethrow_exceptions();
+        test_check(saw_cancel && removing < 5, "Removing the console didn't cancel the call: " + std::to_string(removing) + " s");
+        test_check(!ProgramTracker::instance().run_on_console(console_id, [](TrackableConsole&, Cancellable&){}).empty(), "A removed console still runs calls.");
+    }
+
+    const std::string marker = "AgentServer get_logs test line " + std::to_string(current_time().time_since_epoch().count());
+    global_logger_tagged().log(marker);
+    json logs = call_ok(client, "get_logs", {{"count", 500}});
+    bool found = false;
+    for (const json& line : logs["lines"]){
+        found |= line.get<std::string>().find(marker) != std::string::npos;
+    }
+    test_check(found, "get_logs doesn't show the app's latest log line.");
+}
+
+
 //  The tests that use the program tracker singleton, one after the other:
 //  the tests run in parallel.
 void test_production_backend_with_tracker(Logger& logger, ThreadPool& thread_pool){
@@ -1572,6 +2300,7 @@ void test_production_backend_with_tracker(Logger& logger, ThreadPool& thread_poo
     test_start_stop_wait_production_backend(logger, thread_pool);
     test_options_production_backend(logger, thread_pool);
     test_fast_travel_production_backend(logger, thread_pool);
+    test_console_tools_production_backend(logger, thread_pool);
 }
 
 
@@ -1696,7 +2425,7 @@ void add_tests_AgentServer(UnitTestDatabase& database, ThreadPool& thread_pool){
     database.add<AgentServerTest>("AgentServer - open_program with an unknown identifier", thread_pool, test_open_program_unknown);
     database.add<AgentServerTest>("AgentServer - open_program while a program runs", thread_pool, test_open_program_while_running);
     database.add<AgentServerTest>("AgentServer - program_status", thread_pool, test_program_status);
-    database.add<AgentServerTest>("AgentServer - open_program, program_status, start, stop, wait, get_options and set_options through the program tracker", thread_pool, test_production_backend_with_tracker);
+    database.add<AgentServerTest>("AgentServer - open_program, program_status, start, stop, wait, get_options, set_options, Fast Travel To and the console tools through the program tracker", thread_pool, test_production_backend_with_tracker);
     database.add<AgentServerTest>("AgentServer - Bearer token required", thread_pool, test_bearer_token);
     database.add<AgentServerTest>("AgentServer - Host check and allow-list", thread_pool, test_host_check);
     database.add<AgentServerTest>("AgentServer - Origin check", thread_pool, test_origin_check);
@@ -1724,6 +2453,23 @@ void add_tests_AgentServer(UnitTestDatabase& database, ThreadPool& thread_pool){
     database.add<AgentServerTest>("AgentServer - Fast Travel To rejects unknown destinations", thread_pool, test_fast_travel_unknown_destination);
     database.add<AgentServerTest>("AgentServer - Fast Travel To not found and pursued", thread_pool, test_fast_travel_errors);
     database.add<AgentServerTest>("AgentServer - Fast Travel To program's options", thread_pool, test_fast_travel_program_options);
+    database.add<AgentServerTest>("AgentServer - Input vocabulary test cases", thread_pool, test_input_step_cases);
+    database.add<AgentServerTest>("AgentServer - screenshot", thread_pool, test_screenshot);
+    database.add<AgentServerTest>("AgentServer - read_text", thread_pool, test_read_text);
+    database.add<AgentServerTest>("AgentServer - wait_and_observe", thread_pool, test_wait_and_observe);
+    database.add<AgentServerTest>("AgentServer - switch_status", thread_pool, test_switch_status);
+    database.add<AgentServerTest>("AgentServer - get_logs", thread_pool, test_get_logs);
+    database.add<AgentServerTest>("AgentServer - press_buttons, move_stick and run_inputs", thread_pool, test_direct_inputs);
+    database.add<AgentServerTest>("AgentServer - Direct inputs refused while a program runs", thread_pool, test_direct_inputs_refused_while_running);
+    database.add<AgentServerTest>("AgentServer - Direct inputs over the per-call cap", thread_pool, test_direct_input_cap);
+    database.add<AgentServerTest>("AgentServer - cancel_all_commands_blocking", thread_pool, test_cancel_direct_inputs);
+    database.add<AgentServerTest>("AgentServer - Direct inputs and start_program", thread_pool, test_direct_inputs_and_program_start);
+    database.add<AgentServerTest>("AgentServer - A program start during a long hold", thread_pool, test_direct_inputs_program_start_mid_hold);
+    database.add<AgentServerTest>("AgentServer - The user takes control", thread_pool, test_user_takeover);
+    database.add<AgentServerTest>("AgentServer - A slow controller holds up neither the user nor a start for long", thread_pool, test_direct_inputs_slow_controller);
+    database.add<AgentServerTest>("AgentServer - Input observers do not count as controller listeners", thread_pool, test_input_observers);
+    database.add<AgentServerTest>("AgentServer - Controller errors during direct inputs", thread_pool, test_direct_input_controller_errors);
+    database.add<AgentServerTest>("AgentServer - Direct inputs end when the service stops", thread_pool, test_direct_inputs_service_stop);
 }
 
 
