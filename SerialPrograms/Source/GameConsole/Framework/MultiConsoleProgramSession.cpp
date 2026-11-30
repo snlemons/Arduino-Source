@@ -13,6 +13,7 @@ namespace GameConsole{
 
 
 
+
 bool MultiConsoleProgramSession::try_shutdown(){
     MultiConsoleProgramSession::internal_stop_program();
     join_program_thread();
@@ -114,6 +115,9 @@ void MultiConsoleProgramSession::internal_run_program(ProgramEnvironment& env){
     std::deque<ControllerContext<AbstractController>> contexts;
     size_t total_consoles = m_system.active_consoles();
     for (size_t console = 0; console < total_consoles; console++){
+        //  Start from idle controllers, as ConsoleProgramSession does.
+        lenv.console(console).cancel_all_controllers_and_wait();
+
         size_t total_controllers = lenv.console(console).controllers();
 
         //  Attach all the controllers to the scope so they can be cancelled from the top.

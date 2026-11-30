@@ -53,6 +53,12 @@ public:
     void wait_for_all_controllers() noexcept;
     void cancel_all_controllers() noexcept;
 
+    //  Cancel every controller's queued commands, and wait (at most "timeout"
+    //  each) for the controller to confirm: commands issued afterwards are
+    //  queued behind the cancel. The console program sessions call it with
+    //  the default at the start of every run.
+    void cancel_all_controllers_and_wait(Milliseconds timeout = Milliseconds(1000)) noexcept;
+
 
 private:
     struct Data;
