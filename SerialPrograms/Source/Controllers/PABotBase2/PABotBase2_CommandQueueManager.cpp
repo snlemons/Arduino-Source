@@ -275,7 +275,17 @@ void CommandQueueManager::cv_wait(Cancellable* cancellable, std::unique_lock<Mut
     }
 
     cancellable->add_cancel_listener(*this);
-    m_cv.wait(lg);
+
+    //  A cancel that landed after the caller's throw_if_cancelled() may have
+    //  missed the listener: without this check, this would sleep until the
+    //  next queue event (e.g. a free slot), which may never come. Either the
+    //  cancel calls the listener, or this sees it (see
+    //  Cancellable::add_cancel_listener()). A listener call waits for
+    //  "m_lock", which "lg" holds until the wait releases it, so it can't
+    //  notify before this waits.
+    if (!cancellable->cancelled()){
+        m_cv.wait(lg);
+    }
 
     //  Unlock to remove. Otherwise, it may deadlock with "on_cancellable_cancel()"
     //  being called from a listener callback.

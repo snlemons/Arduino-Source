@@ -51,6 +51,9 @@ public:
             std::exception_ptr reason
         ) = 0;
     };
+    //  A listener added here is either told about a cancel, or cancelled()
+    //  is already true when this returns (or both): check cancelled() after
+    //  adding a listener, before waiting for it to be called.
     void add_cancel_listener(CancelListener& listener);
     void remove_cancel_listener(CancelListener& listener) noexcept;
 
