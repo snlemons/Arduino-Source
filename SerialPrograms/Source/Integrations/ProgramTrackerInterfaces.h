@@ -57,7 +57,11 @@ struct ProgramStop{
 //  A check a program makes just before it starts, under the lock that its
 //  option changes through TrackableProgram::set_options() take too, with
 //  its options as current_options() gives them: returns "" to let it start,
-//  otherwise why it mustn't (which async_start() then returns).
+//  otherwise why it mustn't (which async_start() then returns). It runs on
+//  the thread that asked for the start, holding the program's lock: it must
+//  only look at "options" and return quickly, and must not call the program
+//  or the program tracker (the program changes its state under that lock,
+//  which takes the tracker's lock).
 using PreStartCheck = std::function<std::string(const JsonValue& options)>;
 
 

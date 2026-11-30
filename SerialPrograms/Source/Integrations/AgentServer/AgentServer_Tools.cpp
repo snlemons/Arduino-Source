@@ -134,25 +134,32 @@ McpToolResult tool_start_program(AgentBackend& backend, const json&){
     //  Refused while the agent's direct inputs are being sent, and keeps new
     //  ones from beginning while the program starts.
     AgentInputControl::ProgramStart start(backend.input_control());
+
     //  The program checks its options against the rules for agents
     //  (AgentServer_OptionRules.h) as it starts, under the lock its option
     //  changes take, so no change can come between the check and the start.
+    //  The check's answer comes back as the start's error; "refused" tells
+    //  it apart from the program's own.
     PreStartCheck check;
-    std::string refused;
+    bool refused = false;
     if (has_agent_option_rules(status.identifier)){
         check = [&](const JsonValue& options){
-            std::vector<std::string> problems = agent_options_problems(status.identifier, to_nlohmann(options));
-            for (const std::string& problem : problems){
-                refused += "\n- " + problem;
+            std::string problems;
+            for (const std::string& problem : agent_options_problems(status.identifier, to_nlohmann(options))){
+                problems += "\n- " + problem;
             }
-            return refused;
+            refused = !problems.empty();
+            return problems;
         };
     }
     try{
         backend.start_program(status.program_id, check);
     }catch (const AgentToolError& e){
-        if (!refused.empty()){
-            throw AgentToolError(program + " wasn't started:" + refused);
+        if (refused){
+            throw AgentToolError(program + " wasn't started:" + e.what());
+        }
+        if (e.what() == PROGRAM_CHANGED_ERROR){
+            throw;
         }
         throw AgentToolError(
             program + " didn't start: \"" + e.what() + "\". "

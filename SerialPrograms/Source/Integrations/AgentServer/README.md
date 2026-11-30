@@ -63,6 +63,7 @@ The tools, their argument schemas and the instructions sent to agents are define
 | `press_buttons`, `move_stick`, `run_inputs` | Direct inputs on the open program's console (PR #1519's input vocabulary, `AgentServer_InputSteps.h`), under the rules in *Controller arbitration* below. Return `done`, `presses`, `input_ms` and, unless `observe` is false, a screenshot `settle_ms` (default 500) after the inputs. `release_ms` defaults to 80 everywhere (PR #1519's `press_buttons` used 120; one default is less surprising). |
 | `cancel_all_commands_blocking` | Ends the agent's input call in flight at once, waits for it to return, then, unless the open program is running or stopping or the user has control, cancels the controller's queued commands (neutral). Returns `cancelled_agent_inputs`, `controller_released` and a `note` when it didn't release. |
 | `get_logs` | `{"count"?: N}` (default 30, at most 500). The last lines of the app's whole log (the log window's history): not filtered to the open program. |
+| `read_box_catalogue` | `{"basename": "..."}`: the catalogue a Legends Z-A Box Sorter (`PokemonLZA:BoxSorter`) dry run wrote, as `{"file", "boxes", "slots", "pokemon", "shiny", "entries": [{"box", "slot", "row", "column", "species", "display_name", "shiny", "alpha"}, ...]}`: one entry per filled slot, counting from 1 (box 1 is the box Box Sorter started on; slot 1-30 row by row), `species` the slug Box Sorter wrote, `display_name` its English name from PA's species database, or `null`. Box Sorter writes `<OUTPUT_FILE>.json` with `save_boxes_data_to_json()`; the other fields it writes (level, ball, gender, ...) are defaults Legends Z-A's Box Sorter doesn't read, so they are left out. The dry run: `open_program` → `set_options {"DRY_RUN": true, "OUTPUT_FILE": basename, "NUM_BOXES": N}` → `start_program` → `wait_for_program` until `last_stop` is `finished` → `read_box_catalogue`. With `DRY_RUN` true, Box Sorter only reads the boxes (`if (!DRY_RUN){ sort(...); }`); without it, it moves Pokémon, so the description and instructions say to use dry run only, and the tools enforce it (`AgentServer_OptionRules.*`): `start_program` refuses Box Sorter unless `DRY_RUN` is `true` and `OUTPUT_FILE` is a valid basename. That is the guarantee: the check (a `PreStartCheck`, passed through `ProgramTracker::start_program()` to `TrackableProgram::async_start()`) runs in `ProgramSession::start_program()` under the program's lock, which `ProgramSession::set_options()` takes too, with the options it is about to start with, so no agent change can come between the check and the start, whatever order concurrent tool calls run in. `set_options` refuses changes that set either otherwise, as early feedback, and names the program its check was for: `ProgramTracker::set_options()` changes nothing if another program is open by the time the GUI thread makes the change (`OPEN_PROGRAM_CHANGED_ERROR`), so a change checked for one program never lands on Box Sorter. The user's own runs from the panel are unaffected. `basename` is 1-64 ASCII letters, digits, `_` and `-` (so no separators, `..`, drives, `.json` or other folders), and not a Windows device name (`CON`, `NUL`, `COM1`, ...); anything else is refused before any file is touched, with an error that says what to do (`AgentServer_BoxCatalogue.cpp`). The file is read only from the folder programs write their output to (`ProgramBackend::program_output_folder()`: the working directory, which Box Sorter's relative file name lands in; it is `USER_FILE_PATH()` on Windows and Linux, and the folder holding the app on macOS, where Box Sorter writes too), captured when the backend is constructed: SerialPrograms sets its working directory once, at startup and before the agent service starts, and never changes it afterwards, so it is the folder every later Box Sorter run writes to. Regular files only (`is_regular_file()` follows symbolic links, but only someone who can write to the output folder can make one), at most 2 MB (`MAX_OUTPUT_FILE_BYTES`; 32 full boxes are under 1 MB). A missing file is an error that gives the dry-run steps; a file that isn't a Box Sorter catalogue is an error naming what is wrong. No GUI thread, no program needed. |
 
 All of these except the direct inputs also work while a program runs.
 
@@ -146,7 +147,6 @@ gamepad) in the GUI, the Discord bot and the agent's direct inputs
   `ProgramTracker::run_on_console()`, without the tracker's lock, so the
   controller's issue lock, which keyboard input also takes, is held only to
   queue it.
-| `read_box_catalogue` | `{"basename": "..."}`: the catalogue a Legends Z-A Box Sorter (`PokemonLZA:BoxSorter`) dry run wrote, as `{"file", "boxes", "slots", "pokemon", "shiny", "entries": [{"box", "slot", "row", "column", "species", "display_name", "shiny", "alpha"}, ...]}`: one entry per filled slot, counting from 1 (box 1 is the box Box Sorter started on; slot 1-30 row by row), `species` the slug Box Sorter wrote, `display_name` its English name from PA's species database, or `null`. Box Sorter writes `<OUTPUT_FILE>.json` with `save_boxes_data_to_json()`; the other fields it writes (level, ball, gender, ...) are defaults Legends Z-A's Box Sorter doesn't read, so they are left out. The dry run: `open_program` → `set_options {"DRY_RUN": true, "OUTPUT_FILE": basename, "NUM_BOXES": N}` → `start_program` → `wait_for_program` until `last_stop` is `finished` → `read_box_catalogue`. With `DRY_RUN` true, Box Sorter only reads the boxes (`if (!DRY_RUN){ sort(...); }`); without it, it moves Pokémon, so the description and instructions say to use dry run only, and the tools enforce it (`AgentServer_OptionRules.*`): `start_program` refuses Box Sorter unless `DRY_RUN` is `true` and `OUTPUT_FILE` is a valid basename. That is the guarantee: the check (a `PreStartCheck`, passed through `ProgramTracker::start_program()` to `TrackableProgram::async_start()`) runs in `ProgramSession::start_program()` under the program's lock, which `ProgramSession::set_options()` takes too, with the options it is about to start with, so no agent change can come between the check and the start, whatever order concurrent tool calls run in. `set_options` refuses changes that set either otherwise, as early feedback, and names the program its check was for: `ProgramTracker::set_options()` changes nothing if another program is open by the time the GUI thread makes the change (`OPEN_PROGRAM_CHANGED_ERROR`), so a change checked for one program never lands on Box Sorter. The user's own runs from the panel are unaffected. `basename` is 1-64 ASCII letters, digits, `_` and `-` (so no separators, `..`, drives, `.json` or other folders), and not a Windows device name (`CON`, `NUL`, `COM1`, ...); anything else is refused before any file is touched, with an error that says what to do (`AgentServer_BoxCatalogue.cpp`). The file is read only from the folder programs write their output to (`ProgramBackend::program_output_folder()`: the working directory, which Box Sorter's relative file name lands in; it is `USER_FILE_PATH()` on Windows and Linux, and the folder holding the app on macOS, where Box Sorter writes too), captured when the backend is constructed: SerialPrograms sets its working directory once, at startup and before the agent service starts, and never changes it afterwards, so it is the folder every later Box Sorter run writes to. Regular files only (`is_regular_file()` follows symbolic links, but only someone who can write to the output folder can make one), at most 2 MB (`MAX_OUTPUT_FILE_BYTES`; 32 full boxes are under 1 MB). A missing file is an error that gives the dry-run steps; a file that isn't a Box Sorter catalogue is an error naming what is wrong. No GUI thread, no program needed. |
 
 ## Code
 
@@ -159,8 +159,6 @@ layer is upstream's Qt-free `Common/Cpp/HttpServer`.
 | `AgentServer_McpServer.*` | MCP over Streamable HTTP on an `AbstractHttpServer`: JSON-RPC, initialize handshake (protocol 2024-11-05 … 2025-11-25), sessions with an idle timeout, token/Origin/Host checks, tool-call logging. From PR #1519. |
 | `AgentServer_ToolDefinitions.*` | Loads `AgentTools.json` and validates tool arguments against the schemas. From PR #1519. |
 | `AgentServer_Backend.h` | **The agent backend**: the narrow interface every tool is written against, and the test seam. |
-| `AgentServer_BoxCatalogue.*` | `read_box_catalogue`'s basename check and its reading of Box Sorter's catalogue (never `dump()`ing its values, which recurses), shared by both backends. |
-| `AgentServer_OptionRules.*` | Options some programs must have when an agent runs them (Box Sorter: `DRY_RUN` true, a plain `OUTPUT_FILE`), checked by `set_options` and `start_program`. |
 | `AgentServer_Tools.*` | The tools: arguments → backend calls → tool result. |
 | `AgentServer_Service.*` | The service: `HttpServer` + MCP + tools on a backend, plus the status the GUI shows. No settings, no GUI, no Qt. |
 | `AgentServer_ProgramBackend.*` | The production backend. |
@@ -171,6 +169,8 @@ layer is upstream's Qt-free `Common/Cpp/HttpServer`.
 | `AgentServer_ConsoleTools.*` | The console tools (screenshot, OCR, direct inputs, cancel, logs) and the screenshot limits. |
 | `AgentServer_InputControl.*` | The arbitration of the controller between the agent's input calls, programs and the user, and cancel. |
 | `AgentServer_InputSteps.*`, `AgentInputTestCases.json` | The input vocabulary (buttons, d-pad, sticks, steps), `MAX_INPUT_MS`, and the test cases. From PR #1519, with bounded durations. |
+| `AgentServer_BoxCatalogue.*` | `read_box_catalogue`'s basename check and its reading of Box Sorter's catalogue (never `dump()`ing its values, which recurses), shared by both backends. |
+| `AgentServer_OptionRules.*` | Options some programs must have when an agent runs them (Box Sorter: `DRY_RUN` true, a plain `OUTPUT_FILE`), checked by `set_options` and `start_program`. |
 | `AgentServer_TestHarness.*`, `AgentServer_Tests.*`, `agent_mcp_client_check.py` | The tests (see below). |
 | `../AgentServiceSettings.*` | The "Agent API (MCP)" Global Settings group. |
 | `../AgentServiceStatusText.*` | The group's status line, rendered from the service's status. |
@@ -387,6 +387,23 @@ stdin is closed or reads `quit`. No GUI is shown. To test another client by hand
 start it yourself and connect to that port. The script exits non-zero if a check
 fails. It isn't run in CI yet (it needs a Python with `mcp` next to the Windows or
 Linux build).
+
+### Live checks
+
+Not covered by the automated tests, which have no main window or real program
+session; check them on a real console before a release of the fork:
+
+- `ProgramSession::start_program()`'s start check: with Box Sorter open and
+  `DRY_RUN` off in its panel, the agent's `start_program` is refused and
+  Box Sorter doesn't start; with `DRY_RUN` on, it starts. The panel's own
+  Start button still starts it either way.
+- `ProgramTracker::set_options()`'s identifier check: an agent's
+  `set_options` is refused with "the open program changed meanwhile" if the
+  user opens another program while the change is on its way (hard to time by
+  hand; at least check that ordinary changes still work).
+- A Box Sorter dry run: no Pokemon move (Swaps stays 0), the catalogue appears
+  next to SerialPrograms, and `read_box_catalogue` matches the boxes slot by
+  slot.
 
 ### Adding tests
 

@@ -2232,6 +2232,84 @@ uint64_t program_status_console(uint64_t program_id){
 void test_console_tools_production_backend(Logger& logger, ThreadPool& thread_pool){
     CapturingLogger log(logger);
     ProgramBackend backend;
+    AgentService service(log, thread_pool, backend);
+    start_on_free_port(service, AgentServiceFixture::default_config());
+    McpTestClient client(thread_pool, service.status().port, TEST_ACCESS_TOKEN);
+    client.initialize();
+    {
+        TrackedTestProgram program(BENCH_SIT, ProgramState::STOPPED);
+        call_fails(client, "screenshot", json::object(), "program '" + BENCH_SIT + "' has no console");
+        call_fails(client, "press_buttons", {{"buttons", "A"}}, "has no console");
+
+        TrackedTestConsole console(program.id(), 320, 180);
+        json result = client.call_tool("screenshot", {{"box", {0, 0, 0.5, 1}}});
+        test_check(!result["isError"].get<bool>(), "screenshot failed: " + result_text(result));
+        check_png_image(result);
+        test_check(result["structuredContent"]["screenshot"]["width"] == 160 && result["structuredContent"]["screenshot"]["frame_height"] == 180, "Wrong screenshot: " + result.dump().substr(0, 500));
+
+        json status = call_ok(client, "switch_status");
+        test_check(status["video"]["available"] == true && status["video"]["width"] == 320, "Wrong video: " + status.dump());
+        test_check(status["controller"]["ready"] == false && status["controller"]["error"].get<std::string>().find("has no controller") != std::string::npos, "Wrong controller: " + status.dump());
+
+        call_fails(client, "press_buttons", {{"buttons", "A"}, {"observe", false}}, "the program's console has no controller (0 of 1 presses were sent). The controller couldn't be released: the program's console has no controller");
+        json cancelled = call_ok(client, "cancel_all_commands_blocking");
+        test_check(
+            cancelled["controller_released"] == false && cancelled["note"].get<std::string>().find("the controller wasn't released") != std::string::npos,
+            "Wrong result: " + cancelled.dump()
+        );
+
+        program.set_state(ProgramState::RUNNING);
+        call_fails(client, "press_buttons", {{"buttons", "A"}}, "is running, so direct inputs are refused");
+        program.set_state(ProgramState::STOPPED);
+
+        //  The user's keyboard input, as the app's input tracker reports it.
+        KeyboardInputState keys;
+        keys.add(KeyboardKey::KEY_A);
+        backend.user_input_observer().run_controller_input(keys);
+        call_fails(client, "press_buttons", {{"buttons", "A"}}, "the user has taken control of the controller");
+        test_check(call_ok(client, "switch_status")["user_has_control"] == true, "switch_status doesn't show the user's control.");
+    }
+    {
+        //  Removing a console (its panel closing, or a multi-console program
+        //  changing its number of consoles) cancels a run_on_console() call
+        //  on it, and waits for that call, before the console goes away.
+        TrackedTestProgram program(BENCH_SIT, ProgramState::STOPPED);
+        std::unique_ptr<TrackedTestConsole> console = std::make_unique<TrackedTestConsole>(program.id(), 64, 32);
+        uint64_t console_id = program_status_console(program.id());
+        std::atomic<bool> running{false};
+        std::atomic<bool> saw_cancel{false};
+        std::atomic<bool> returned{false};
+        AsyncTask run = thread_pool.dispatch_now_blocking([&]{
+            std::string error = ProgramTracker::instance().run_on_console(console_id, [&](TrackableConsole&, Cancellable& cancellable){
+                running = true;
+                poll_until([&]{ return cancellable.cancelled(); });
+                saw_cancel = cancellable.cancelled();
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                returned = true;
+            });
+            test_check(error.empty(), "run_on_console failed: " + error);
+        });
+        test_check(poll_until([&]{ return running.load(); }), "The run_on_console() call didn't begin.");
+        WallClock start = current_time();
+        console.reset();
+        double removing = seconds_since(start);
+        test_check(returned, "The console was removed while a run_on_console() call was still using it.");
+        run.wait_and_rethrow_exceptions();
+        test_check(saw_cancel && removing < 5, "Removing the console didn't cancel the call: " + std::to_string(removing) + " s");
+        test_check(!ProgramTracker::instance().run_on_console(console_id, [](TrackableConsole&, Cancellable&){}).empty(), "A removed console still runs calls.");
+    }
+
+    const std::string marker = "AgentServer get_logs test line " + std::to_string(current_time().time_since_epoch().count());
+    global_logger_tagged().log(marker);
+    json logs = call_ok(client, "get_logs", {{"count", 500}});
+    bool found = false;
+    for (const json& line : logs["lines"]){
+        found |= line.get<std::string>().find(marker) != std::string::npos;
+    }
+    test_check(found, "get_logs doesn't show the app's latest log line.");
+}
+
+
 //  ---- read_box_catalogue and the Box Sorter dry run ----
 
 //  AgentServer_TestBoxCatalogue.json: what Box Sorter writes for two boxes
@@ -2514,7 +2592,7 @@ void test_box_sorter_dry_run(Logger& logger, ThreadPool& thread_pool){
 
     //  What Box Sorter does: catalogue the boxes, and move nothing as it is a
     //  dry run.
-    AsyncTask run = after_delay(thread_pool, std::chrono::milliseconds(200), [&]{
+    AsyncTask run = after_status_read(thread_pool, fixture.backend.program_status_calls, [&]{
         FakeBoxSorterOptions& options = fixture.backend.box_sorter_options;
         test_check((bool)options.DRY_RUN, "Box Sorter was started without a dry run.");
         fixture.backend.set_output_file((std::string)options.OUTPUT_FILE + ".json", test_box_catalogue_json_text());
@@ -2625,6 +2703,18 @@ void test_box_sorter_agent_rules_races(Logger& logger, ThreadPool& thread_pool){
     );
     fixture.backend.before_start_program = nullptr;
     check_status(call_ok(client, "program_status"), BOX_SORTER, "stopped", "");
+
+    //  Another program is opened just before the start: the agent is told
+    //  so as it is, not as a start that failed.
+    fixture.backend.before_start_program = [&]{
+        fixture.backend.open_program(BENCH_SIT);
+    };
+    json result = client.call_tool("start_program");
+    fixture.backend.before_start_program = nullptr;
+    test_check(
+        result["isError"].get<bool>() && result_text(result) == PROGRAM_CHANGED_ERROR,
+        "start_program should fail with PROGRAM_CHANGED_ERROR alone: " + result.dump()
+    );
 }
 
 
@@ -2731,77 +2821,6 @@ void test_box_catalogue_production_backend(Logger& logger, ThreadPool& thread_po
     start_on_free_port(service, AgentServiceFixture::default_config());
     McpTestClient client(thread_pool, service.status().port, TEST_ACCESS_TOKEN);
     client.initialize();
-    {
-        TrackedTestProgram program(BENCH_SIT, ProgramState::STOPPED);
-        call_fails(client, "screenshot", json::object(), "program '" + BENCH_SIT + "' has no console");
-        call_fails(client, "press_buttons", {{"buttons", "A"}}, "has no console");
-
-        TrackedTestConsole console(program.id(), 320, 180);
-        json result = client.call_tool("screenshot", {{"box", {0, 0, 0.5, 1}}});
-        test_check(!result["isError"].get<bool>(), "screenshot failed: " + result_text(result));
-        check_png_image(result);
-        test_check(result["structuredContent"]["screenshot"]["width"] == 160 && result["structuredContent"]["screenshot"]["frame_height"] == 180, "Wrong screenshot: " + result.dump().substr(0, 500));
-
-        json status = call_ok(client, "switch_status");
-        test_check(status["video"]["available"] == true && status["video"]["width"] == 320, "Wrong video: " + status.dump());
-        test_check(status["controller"]["ready"] == false && status["controller"]["error"].get<std::string>().find("has no controller") != std::string::npos, "Wrong controller: " + status.dump());
-
-        call_fails(client, "press_buttons", {{"buttons", "A"}, {"observe", false}}, "the program's console has no controller (0 of 1 presses were sent). The controller couldn't be released: the program's console has no controller");
-        json cancelled = call_ok(client, "cancel_all_commands_blocking");
-        test_check(
-            cancelled["controller_released"] == false && cancelled["note"].get<std::string>().find("the controller wasn't released") != std::string::npos,
-            "Wrong result: " + cancelled.dump()
-        );
-
-        program.set_state(ProgramState::RUNNING);
-        call_fails(client, "press_buttons", {{"buttons", "A"}}, "is running, so direct inputs are refused");
-        program.set_state(ProgramState::STOPPED);
-
-        //  The user's keyboard input, as the app's input tracker reports it.
-        KeyboardInputState keys;
-        keys.add(KeyboardKey::KEY_A);
-        backend.user_input_observer().run_controller_input(keys);
-        call_fails(client, "press_buttons", {{"buttons", "A"}}, "the user has taken control of the controller");
-        test_check(call_ok(client, "switch_status")["user_has_control"] == true, "switch_status doesn't show the user's control.");
-    }
-    {
-        //  Removing a console (its panel closing, or a multi-console program
-        //  changing its number of consoles) cancels a run_on_console() call
-        //  on it, and waits for that call, before the console goes away.
-        TrackedTestProgram program(BENCH_SIT, ProgramState::STOPPED);
-        std::unique_ptr<TrackedTestConsole> console = std::make_unique<TrackedTestConsole>(program.id(), 64, 32);
-        uint64_t console_id = program_status_console(program.id());
-        std::atomic<bool> running{false};
-        std::atomic<bool> saw_cancel{false};
-        std::atomic<bool> returned{false};
-        AsyncTask run = thread_pool.dispatch_now_blocking([&]{
-            std::string error = ProgramTracker::instance().run_on_console(console_id, [&](TrackableConsole&, Cancellable& cancellable){
-                running = true;
-                poll_until([&]{ return cancellable.cancelled(); });
-                saw_cancel = cancellable.cancelled();
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                returned = true;
-            });
-            test_check(error.empty(), "run_on_console failed: " + error);
-        });
-        test_check(poll_until([&]{ return running.load(); }), "The run_on_console() call didn't begin.");
-        WallClock start = current_time();
-        console.reset();
-        double removing = seconds_since(start);
-        test_check(returned, "The console was removed while a run_on_console() call was still using it.");
-        run.wait_and_rethrow_exceptions();
-        test_check(saw_cancel && removing < 5, "Removing the console didn't cancel the call: " + std::to_string(removing) + " s");
-        test_check(!ProgramTracker::instance().run_on_console(console_id, [](TrackableConsole&, Cancellable&){}).empty(), "A removed console still runs calls.");
-    }
-
-    const std::string marker = "AgentServer get_logs test line " + std::to_string(current_time().time_since_epoch().count());
-    global_logger_tagged().log(marker);
-    json logs = call_ok(client, "get_logs", {{"count", 500}});
-    bool found = false;
-    for (const json& line : logs["lines"]){
-        found |= line.get<std::string>().find(marker) != std::string::npos;
-    }
-    test_check(found, "get_logs doesn't show the app's latest log line.");
 
     call_fails(client, "read_box_catalogue", {{"basename", "box_order"}}, "there is no Box Sorter catalogue \"box_order\"");
     Pokemon::save_boxes_data_to_json(test_catalogue_pokemon(), folder.path + "box_order.json");
