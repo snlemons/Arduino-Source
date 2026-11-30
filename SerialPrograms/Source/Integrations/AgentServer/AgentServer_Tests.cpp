@@ -44,6 +44,7 @@
 #include "VideoGames/PokemonLZA/Programs/PokemonLZA_FastTravelTo.h"
 #include "AgentServer_ConsoleTools.h"
 #include "AgentServer_InputSteps.h"
+#include "AgentServer_BoxCatalogue.h"
 #include "AgentServer_ProgramBackend.h"
 #include "AgentServer_RandomHex.h"
 #include "AgentServer_TestHarness.h"
@@ -2302,7 +2303,8 @@ void test_box_catalogue_read(Logger& logger, ThreadPool& thread_pool){
 }
 
 
-//  A basename with no catalogue: an error that says how to write one.
+//  A basename with no catalogue: an error that says how to write one, with
+//  the same steps as the tool's description.
 void test_box_catalogue_missing(Logger& logger, ThreadPool& thread_pool){
     AgentServiceFixture fixture(logger, thread_pool);
     McpTestClient client = fixture.make_client();
@@ -2314,27 +2316,32 @@ void test_box_catalogue_missing(Logger& logger, ThreadPool& thread_pool){
         call_fails(
             client, "read_box_catalogue", {{"basename", basename}},
             "there is no Box Sorter catalogue \"" + basename + "\" (" + basename + ".json) in SerialPrograms' output folder. "
-            "Write one with a Box Sorter dry run: open_program \"PokemonLZA:BoxSorter\", "
-            "set_options {\"DRY_RUN\": true, \"OUTPUT_FILE\": \"" + basename + "\"}"
+            "Write one with a Box Sorter dry run with OUTPUT_FILE \"" + basename + "\": " + BOX_SORTER_DRY_RUN_STEPS +
+            "; then call read_box_catalogue again"
         );
     }
     test_check(fixture.backend.read_output_file_calls == 4, "The backend was not asked 4 times.");
+
+    bool described = false;
+    for (const json& tool : client.list_tools()){
+        if (tool["name"] == "read_box_catalogue"){
+            described = tool["description"].get<std::string>().find(BOX_SORTER_DRY_RUN_STEPS) != std::string::npos;
+        }
+    }
+    test_check(described, "read_box_catalogue's description doesn't have the dry-run steps: " + BOX_SORTER_DRY_RUN_STEPS);
 }
 
 
-//  Anything but a plain, safe basename is refused before the backend reads
-//  anything: paths, "..", drives, extensions, other characters, devices.
-void test_box_catalogue_bad_names(Logger& logger, ThreadPool& thread_pool){
-    AgentServiceFixture fixture(logger, thread_pool);
-    McpTestClient client = fixture.make_client();
-    client.initialize();
-    fixture.backend.set_output_file("box_order.json", test_box_catalogue_json_text());
-
-    const std::string not_a_path = "basename must be a plain name, not a path";
-    const std::string characters = "basename may only have ASCII letters, digits, '_' and '-', at most 64 of them";
-    const std::vector<std::pair<std::string, std::string>> cases{
-        {"", "basename is empty"},
-        {"box_order.json", "pass the basename without \".json\" (Box Sorter's OUTPUT_FILE option), e.g. \"box_order\""},
+//  Basenames read_box_catalogue refuses, and Box Sorter's OUTPUT_FILE for
+//  agents, with the problem each has: paths, "..", drives, extensions, other
+//  characters, devices.
+std::vector<std::pair<std::string, std::string>> bad_basenames(){
+    const std::string not_a_path = "is a path, not a plain name: only SerialPrograms' own output folder is used";
+    const std::string characters = "may only have ASCII letters, digits, '_' and '-', at most 64 of them";
+    const std::string device = "names a device on Windows, not a file";
+    return {
+        {"", "is empty"},
+        {"box_order.json", "ends with \".json\", which is added to it"},
         {"../box_order.json", not_a_path},
         {"../box_order", not_a_path},
         {"..", not_a_path},
@@ -2357,15 +2364,29 @@ void test_box_catalogue_bad_names(Logger& logger, ThreadPool& thread_pool){
         {"~", characters},
         {"Bo\xc3\xaete", characters},
         {std::string(65, 'a'), characters},
-        {"CON", "\"CON\" names a device on Windows, not a file"},
-        {"nul", "\"nul\" names a device on Windows"},
-        {"Aux", "names a device on Windows"},
-        {"prn", "names a device on Windows"},
-        {"COM1", "names a device on Windows"},
-        {"lpt9", "names a device on Windows"},
+        {"CON", device},
+        {"nul", device},
+        {"Aux", device},
+        {"prn", device},
+        {"COM1", device},
+        {"lpt9", device},
     };
-    for (const auto& item : cases){
-        call_fails(client, "read_box_catalogue", {{"basename", item.first}}, item.second);
+}
+
+
+//  Anything but a plain, safe basename is refused before the backend reads
+//  anything.
+void test_box_catalogue_bad_names(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    fixture.backend.set_output_file("box_order.json", test_box_catalogue_json_text());
+
+    for (const auto& item : bad_basenames()){
+        call_fails(
+            client, "read_box_catalogue", {{"basename", item.first}},
+            "basename " + item.second + ". Pass the OUTPUT_FILE Box Sorter's dry run wrote"
+        );
     }
     call_fails(client, "read_box_catalogue", json::object(), "basename");
     call_fails(client, "read_box_catalogue", {{"basename", 3}}, "basename");
@@ -2379,37 +2400,39 @@ void test_box_catalogue_bad_names(Logger& logger, ThreadPool& thread_pool){
 }
 
 
-//  A file that isn't a Box Sorter catalogue is refused, saying what is wrong;
-//  a species PA doesn't know has no display name.
+//  A file that isn't a Box Sorter catalogue is refused, saying what is wrong
+//  by the entry's place, never quoting it; a species PA doesn't know has no
+//  display name.
 void test_box_catalogue_not_a_catalogue(Logger& logger, ThreadPool& thread_pool){
     AgentServiceFixture fixture(logger, thread_pool);
     McpTestClient client = fixture.make_client();
     client.initialize();
 
+    const std::string slot = "{\"box\": 0, \"row\": 0, \"column\": 0}, ";
     const std::vector<std::pair<std::string, std::string>> cases{
         {"", "it isn't valid JSON"},
         {"[{\"box\": 0,", "it isn't valid JSON"},
         {"{\"box\": 0}", "it isn't a JSON array of slots"},
-        {"[3]", "a slot isn't an object: 3"},
-        {"[{\"row\": 0, \"column\": 0}]", "a slot has no valid \"box\""},
-        {"[{\"box\": -1, \"row\": 0, \"column\": 0}]", "a slot has no valid \"box\""},
-        {"[{\"box\": 0, \"row\": 5, \"column\": 0}]", "a slot has no valid \"row\""},
-        {"[{\"box\": 0, \"row\": 0, \"column\": 6}]", "a slot has no valid \"column\""},
-        {"[{\"box\": 0, \"row\": 0, \"column\": \"1\"}]", "a slot has no valid \"column\""},
-        {"[{\"box\": 0, \"row\": 0, \"column\": 0, \"name\": \"\", \"shiny\": false, \"alpha\": false}]", "a Pokemon's \"name\" isn't a species slug"},
-        {"[{\"box\": 0, \"row\": 0, \"column\": 0, \"name\": 25, \"shiny\": false, \"alpha\": false}]", "a Pokemon's \"name\" isn't a species slug"},
-        {"[{\"box\": 0, \"row\": 0, \"column\": 0, \"name\": \"pikachu\", \"alpha\": false}]", "a Pokemon has no true/false \"shiny\""},
-        {"[{\"box\": 0, \"row\": 0, \"column\": 0, \"name\": \"pikachu\", \"shiny\": 1, \"alpha\": false}]", "a Pokemon has no true/false \"shiny\""},
-        {"[{\"box\": 0, \"row\": 0, \"column\": 0, \"name\": \"pikachu\", \"shiny\": true}]", "a Pokemon has no true/false \"alpha\""},
+        {"[3]", "entry 1 isn't an object"},
+        {"[" + slot + "{\"row\": 0, \"column\": 0}]", "entry 2 has no valid \"box\""},
+        {"[{\"box\": -1, \"row\": 0, \"column\": 0}]", "entry 1 has no valid \"box\""},
+        {"[{\"box\": 0, \"row\": 5, \"column\": 0}]", "entry 1 has no valid \"row\""},
+        {"[{\"box\": 0, \"row\": 0, \"column\": 6}]", "entry 1 has no valid \"column\""},
+        {"[{\"box\": 0, \"row\": 0, \"column\": \"1\"}]", "entry 1 has no valid \"column\""},
+        {"[{\"box\": 0, \"row\": 0, \"column\": 0, \"name\": \"\", \"shiny\": false, \"alpha\": false}]", "entry 1 has a \"name\" that isn't a species slug"},
+        {"[{\"box\": 0, \"row\": 0, \"column\": 0, \"name\": 25, \"shiny\": false, \"alpha\": false}]", "entry 1 has a \"name\" that isn't a species slug"},
+        {"[" + slot + slot + "{\"box\": 0, \"row\": 0, \"column\": 0, \"name\": \"pikachu\", \"alpha\": false}]", "entry 3 is a Pokemon with no true/false \"shiny\""},
+        {"[{\"box\": 0, \"row\": 0, \"column\": 0, \"name\": \"pikachu\", \"shiny\": 1, \"alpha\": false}]", "entry 1 is a Pokemon with no true/false \"shiny\""},
+        {"[{\"box\": 0, \"row\": 0, \"column\": 0, \"name\": \"pikachu\", \"shiny\": true}]", "entry 1 is a Pokemon with no true/false \"alpha\""},
     };
     for (const auto& item : cases){
         fixture.backend.set_output_file("broken.json", item.first);
         call_fails(
             client, "read_box_catalogue", {{"basename", "broken"}},
-            "\"broken.json\" isn't a Box Sorter catalogue (" + item.second
+            "\"broken.json\" isn't a Box Sorter catalogue (" + item.second + "); run Box Sorter again with a dry run (" +
+            BOX_SORTER_DRY_RUN_STEPS + "), then call read_box_catalogue"
         );
     }
-    call_fails(client, "read_box_catalogue", {{"basename", "broken"}}, "run Box Sorter again with dry run");
 
     fixture.backend.set_output_file("empty.json", "[]");
     json empty = call_ok(client, "read_box_catalogue", {{"basename", "empty"}});
@@ -2430,6 +2453,37 @@ void test_box_catalogue_not_a_catalogue(Logger& logger, ThreadPool& thread_pool)
         }}),
         "Wrong catalogue with an unknown species: " + unknown.dump()
     );
+}
+
+
+//  A deeply nested file (about 1 MB, half the size limit) neither overflows
+//  the stack nor ends up in the error, wherever the nesting is: a slot, a
+//  field that is checked, and one that isn't read.
+void test_box_catalogue_deeply_nested(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+
+    const size_t depth = 250000;
+    const std::string nested = std::string(depth, '[') + std::string(depth, ']');
+    const std::string pokemon = "{\"box\": 0, \"row\": 0, \"column\": 0, \"shiny\": false, \"alpha\": false, ";
+    const std::vector<std::pair<std::string, std::string>> cases{
+        {"[" + nested + "]", "entry 1 isn't an object"},
+        {"[" + pokemon + "\"name\": " + nested + "}]", "entry 1 has a \"name\" that isn't a species slug"},
+    };
+    for (const auto& item : cases){
+        fixture.backend.set_output_file("nested.json", item.first);
+        json result = client.call_tool("read_box_catalogue", {{"basename", "nested"}});
+        std::string text = result_text(result);
+        test_check(
+            result["isError"].get<bool>() && text.find(item.second) != std::string::npos && text.size() < 1000,
+            "Wrong error for a deeply nested file: " + text.substr(0, 1000)
+        );
+    }
+
+    fixture.backend.set_output_file("nested.json", "[" + pokemon + "\"name\": \"pikachu\", \"gmax\": " + nested + "}]");
+    json result = call_ok(client, "read_box_catalogue", {{"basename", "nested"}});
+    test_check(result["pokemon"] == 1, "Wrong result for a deeply nested field nothing reads: " + result.dump());
 }
 
 
@@ -2833,6 +2887,7 @@ void add_tests_AgentServer(UnitTestDatabase& database, ThreadPool& thread_pool){
     database.add<AgentServerTest>("AgentServer - read_box_catalogue with no such catalogue", thread_pool, test_box_catalogue_missing);
     database.add<AgentServerTest>("AgentServer - read_box_catalogue refuses bad basenames", thread_pool, test_box_catalogue_bad_names);
     database.add<AgentServerTest>("AgentServer - read_box_catalogue refuses files that aren't catalogues", thread_pool, test_box_catalogue_not_a_catalogue);
+    database.add<AgentServerTest>("AgentServer - read_box_catalogue with a deeply nested file", thread_pool, test_box_catalogue_deeply_nested);
     database.add<AgentServerTest>("AgentServer - Box Sorter dry run", thread_pool, test_box_sorter_dry_run);
     database.add<AgentServerTest>("AgentServer - Box Sorter program's options", thread_pool, test_box_sorter_program_options);
     database.add<AgentServerTest>("AgentServer - Box catalogue fixture is in Box Sorter's format", thread_pool, test_box_catalogue_fixture_format);

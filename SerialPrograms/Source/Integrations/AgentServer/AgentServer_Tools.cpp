@@ -239,6 +239,7 @@ McpToolResult tool_get_options(AgentBackend& backend, const json&){
 
 McpToolResult tool_set_options(AgentBackend& backend, const json& arguments){
     const json& changes = arguments["options"];
+
     AgentProgramOptions now = backend.set_options(from_nlohmann(changes).to_object_throw());
 
     //  The named options as they are now.
@@ -277,9 +278,8 @@ McpToolResult tool_read_box_catalogue(AgentBackend& backend, const json& argumen
     if (!text){
         throw AgentToolError(
             "there is no Box Sorter catalogue \"" + basename + "\" (" + file_name + ") in SerialPrograms' output folder. "
-            "Write one with a Box Sorter dry run: open_program \"PokemonLZA:BoxSorter\", "
-            "set_options {\"DRY_RUN\": true, \"OUTPUT_FILE\": \"" + basename + "\"}, start_program, "
-            "and wait_for_program until it has stopped with last_stop \"finished\"; then call read_box_catalogue again"
+            "Write one with a Box Sorter dry run with OUTPUT_FILE \"" + basename + "\": " + BOX_SORTER_DRY_RUN_STEPS +
+            "; then call read_box_catalogue again"
         );
     }
     return McpToolResult::json_object(box_catalogue_result(file_name, *text));

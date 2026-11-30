@@ -256,6 +256,9 @@ std::optional<std::string> ProgramBackend::read_output_file(const std::string& f
         return std::nullopt;
     }
     const std::string where = "\"" + file_name + "\" in SerialPrograms' output folder";
+    //  is_regular_file() follows symbolic links: a link here to a file
+    //  elsewhere is read, but only someone who can write to the output
+    //  folder can make one.
     if (!Filesystem::is_regular_file(path)){
         throw AgentToolError(where + " isn't a file; ask the user to check it, or use another name");
     }
