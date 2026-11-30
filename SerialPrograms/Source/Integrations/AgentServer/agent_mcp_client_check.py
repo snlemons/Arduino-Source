@@ -13,6 +13,8 @@ connects to it with the `mcp` package's Streamable HTTP client, and checks:
     research bridge's test fixture, and (if the bridge's own Python package
     can be imported) that the bridge accepts it; then the Fast Travel To
     program's destination takes a listed slug and rejects an unknown one,
+  - screenshot (a PNG image block) and a short press_buttons, and that
+    press_buttons is refused while the program runs,
   - two tool calls at once,
   - a notification and a ping while a tool call is running,
   - a fresh session after the first one ends.
@@ -28,6 +30,7 @@ Exits 0 if every check passes, 1 otherwise.
 
 import argparse
 import asyncio
+import base64
 import json
 import os
 import queue
@@ -259,6 +262,23 @@ async def check_locations(session):
     return str(len(locations)) + " travel spots, " + bridge_note
 
 
+async def check_screenshot_and_inputs(session):
+    result = await session.call_tool("screenshot", {"box": [0, 0, 0.5, 0.5]})
+    check(not result.is_error, "screenshot failed: " + text_of(result))
+    images = [item for item in result.content if isinstance(item, types.ImageContent)]
+    check(len(images) == 1 and images[0].mime_type == "image/png", "screenshot: no PNG image block: " + repr(result.content)[:300])
+    check(base64.b64decode(images[0].data).startswith(b"\x89PNG\r\n\x1a\n"), "screenshot: the image isn't a PNG")
+    size = result.structured_content["screenshot"]
+    check(size["width"] * 2 == size["frame_width"], "screenshot: the box wasn't applied: " + repr(size))
+
+    pressed = await call_ok(session, "press_buttons", {"buttons": "A", "hold_ms": 50, "release_ms": 50, "observe": False})
+    check(pressed["presses"] == 1 and pressed["done"] == "press A", "press_buttons: " + repr(pressed))
+
+    await call_ok(session, "start_program", {})
+    await check_tool_error(session, "press_buttons", {"buttons": "A"}, "direct inputs are refused")
+    await call_ok(session, "stop_program", {})
+
+
 async def run_checks(url, token):
     http_client = create_mcp_http_client(headers={"Authorization": "Bearer " + token})
     async with http_client:
@@ -270,7 +290,7 @@ async def run_checks(url, token):
 
                 tools = await session.list_tools()
                 names = [tool.name for tool in tools.tools]
-                for name in ("list_programs", "open_program", "program_status", "start_program", "stop_program", "wait_for_program", "get_options", "set_options", "list_locations"):
+                for name in ("list_programs", "open_program", "program_status", "start_program", "stop_program", "wait_for_program", "get_options", "set_options", "list_locations", "screenshot", "press_buttons"):
                     check(name in names, "tools/list has no " + name + ": " + repr(names))
                 print("ok   tools/list: " + ", ".join(names))
 
@@ -288,6 +308,9 @@ async def run_checks(url, token):
 
                 note = await check_locations(session)
                 print("ok   list_locations and the Fast Travel To destination: " + note)
+
+                await check_screenshot_and_inputs(session)
+                print("ok   screenshot, press_buttons, and press_buttons refused while running")
 
                 started = time.monotonic()
                 first, second = await asyncio.gather(
