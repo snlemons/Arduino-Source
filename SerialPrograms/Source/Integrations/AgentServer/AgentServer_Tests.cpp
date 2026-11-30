@@ -354,11 +354,15 @@ public:
     virtual const std::string& identifier() const override{ return m_identifier; }
     virtual WallClock last_state_change() const override{ return m_last_state_change.load(); }
     virtual ProgramState current_state() const override{ return m_state.load(); }
-    virtual std::string current_stats() const override{
-        status_reads++;     //  the tracker reads every field of a status
-        return "Sits: 7";
+    virtual std::string current_stats() const override{ return "Sits: 7"; }
+    //  ProgramTracker::tracking_state() reads this last, after the state and
+    //  last_state_change, so a change made when status_reads goes up comes
+    //  after the status was read. The command-line tests have no GUI and no
+    //  Discord, so only the agent's tools read the tracker.
+    virtual std::optional<ProgramStop> last_stop() const override{
+        status_reads++;
+        return std::nullopt;
     }
-    virtual std::optional<ProgramStop> last_stop() const override{ return std::nullopt; }
     virtual std::string async_start() override{
         start_calls++;
         return start_error;
@@ -1426,7 +1430,7 @@ void test_fast_travel_trip(Logger& logger, ThreadPool& thread_pool){
 
     //  What the program does when it arrives.
     const std::string arrived = NintendoSwitch::PokemonLZA::fast_travel_arrived_message(name);
-    AsyncTask flight = after_delay(thread_pool, std::chrono::milliseconds(200), [&]{
+    AsyncTask flight = after_status_read(thread_pool, fixture.backend.program_status_calls, [&]{
         fixture.backend.set_program_stats("Arrived: 1, Not Found: 0, Pursued: 0");
         fixture.backend.end_program_run(ProgramStopReason::FINISHED, arrived);
     });
@@ -1483,7 +1487,7 @@ void test_fast_travel_errors(Logger& logger, ThreadPool& thread_pool){
     };
     for (const auto& run : runs){
         check_changed(call_ok(client, "start_program"), true);
-        AsyncTask failure = after_delay(thread_pool, std::chrono::milliseconds(200), [&]{
+        AsyncTask failure = after_status_read(thread_pool, fixture.backend.program_status_calls, [&]{
             fixture.backend.set_program_stats(run.first);
             fixture.backend.end_program_run(ProgramStopReason::PROGRAM_ERROR, run.second);
         });

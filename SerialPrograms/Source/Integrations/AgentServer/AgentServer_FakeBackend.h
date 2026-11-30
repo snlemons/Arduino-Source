@@ -186,9 +186,15 @@ public:
     }
 
     virtual std::optional<AgentProgramStatus> program_status() const override{
+        std::optional<AgentProgramStatus> status;
+        {
+            std::lock_guard<Mutex> lg(m_lock);
+            status = m_open;
+        }
+        //  Counted once the status is read, so a change made when the count
+        //  goes up comes after it.
         program_status_calls++;
-        std::lock_guard<Mutex> lg(m_lock);
-        return m_open;
+        return status;
     }
 
     //  What running the open program would do: change its state (e.g. the
