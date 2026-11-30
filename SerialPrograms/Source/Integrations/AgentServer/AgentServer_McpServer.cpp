@@ -178,7 +178,7 @@ void McpServer::expire_idle_sessions(){
     size_t expired = 0;
     {
         std::lock_guard<Mutex> lg(m_lock);
-        Clock::time_point now = Clock::now();
+        Clock::time_point now = m_config.session_clock();
         for (auto iter = m_sessions.begin(); iter != m_sessions.end();){
             if (now - iter->second.last_seen > m_config.session_idle_timeout){
                 iter = m_sessions.erase(iter);
@@ -304,7 +304,7 @@ void McpServer::handle(const Request& request, Response& response){
             set_json(response, 404, rpc_error(nullptr, INVALID_REQUEST, "Session not found."));
             return;
         }
-        iter->second.last_seen = Clock::now();
+        iter->second.last_seen = m_config.session_clock();
     }
 
     json body;
@@ -420,7 +420,7 @@ json McpServer::handle_initialize(const json& params, std::string& new_session_i
     size_t evicted = 0;
     {
         std::lock_guard<Mutex> lg(m_lock);
-        m_sessions[new_session_id] = Session{++m_session_counter, Clock::now()};
+        m_sessions[new_session_id] = Session{++m_session_counter, m_config.session_clock()};
         while (m_sessions.size() > MAX_SESSIONS){
             auto oldest = m_sessions.begin();
             for (auto iter = m_sessions.begin(); iter != m_sessions.end(); ++iter){

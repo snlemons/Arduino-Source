@@ -186,8 +186,15 @@ public:
     }
 
     virtual std::optional<AgentProgramStatus> program_status() const override{
-        std::lock_guard<Mutex> lg(m_lock);
-        return m_open;
+        std::optional<AgentProgramStatus> status;
+        {
+            std::lock_guard<Mutex> lg(m_lock);
+            status = m_open;
+        }
+        //  Counted once the status is read, so a change made when the count
+        //  goes up comes after it.
+        program_status_calls++;
+        return status;
     }
 
     //  What running the open program would do: change its state (e.g. the
@@ -301,6 +308,7 @@ private:
 
 public:
     mutable std::atomic<size_t> list_programs_calls{0};
+    mutable std::atomic<size_t> program_status_calls{0};
     std::atomic<size_t> open_program_calls{0};
     std::atomic<size_t> start_program_calls{0};
     std::atomic<size_t> stop_program_calls{0};

@@ -355,7 +355,14 @@ public:
     virtual WallClock last_state_change() const override{ return m_last_state_change.load(); }
     virtual ProgramState current_state() const override{ return m_state.load(); }
     virtual std::string current_stats() const override{ return "Sits: 7"; }
-    virtual std::optional<ProgramStop> last_stop() const override{ return std::nullopt; }
+    //  ProgramTracker::tracking_state() reads this last, after the state and
+    //  last_state_change, so a change made when status_reads goes up comes
+    //  after the status was read. The command-line tests have no GUI and no
+    //  Discord, so only the agent's tools read the tracker.
+    virtual std::optional<ProgramStop> last_stop() const override{
+        status_reads++;
+        return std::nullopt;
+    }
     virtual std::string async_start() override{
         start_calls++;
         return start_error;
@@ -381,6 +388,7 @@ public:
     std::atomic<bool> hold_stop{false};     //  async_stop() waits while it is true
     std::atomic<size_t> start_calls{0};
     std::atomic<size_t> stop_calls{0};
+    mutable std::atomic<size_t> status_reads{0};
     //  Not reached: the tests have no GUI thread to read or change them on.
     virtual JsonValue current_options() const override{ return JsonValue(); }
     virtual std::string set_options(const JsonObject&, std::vector<std::string>&) override{
@@ -621,12 +629,21 @@ void test_missing_host(Logger& logger, ThreadPool& thread_pool){
 
 //  A session with no requests for longer than the idle timeout ends: the agent
 //  is no longer shown as connected, and the session ID is no longer accepted.
+//  Idle times are measured with a clock the test advances, so a request that
+//  waits in the server's queue under load can't end the session early.
 void test_idle_session_expiry(Logger& logger, ThreadPool& thread_pool){
-    //  Long enough that a request under load (the tests run in parallel)
-    //  comes well within it, short enough not to slow the suite.
-    const std::chrono::milliseconds idle_timeout(2000);
+    const std::chrono::minutes idle_timeout(10);
+    //  Read on the server's threads, advanced by the test.
+    std::atomic<std::chrono::steady_clock::rep> clock_ticks{0};
+    auto advance_clock = [&](std::chrono::steady_clock::duration duration){
+        clock_ticks += duration.count();
+    };
+
     AgentServiceConfig config = AgentServiceFixture::default_config();
     config.mcp.session_idle_timeout = idle_timeout;
+    config.mcp.session_clock = [&]{
+        return std::chrono::steady_clock::time_point(std::chrono::steady_clock::duration(clock_ticks.load()));
+    };
     AgentServiceFixture fixture(logger, thread_pool, config);
 
     McpTestClient client = fixture.make_client();
@@ -634,17 +651,16 @@ void test_idle_session_expiry(Logger& logger, ThreadPool& thread_pool){
     AgentServiceStatus status = fixture.service.status();
     test_check(status.agent_connected && !status.agent_last_seen.empty(), "The status doesn't show the agent and when it was seen.");
 
-    //  Requests keep the session alive: together they span two timeouts,
-    //  so the session would have ended without them, while each gap is
-    //  a third of the timeout, which leaves room for slow requests.
-    for (int c = 0; c < 6; c++){
-        std::this_thread::sleep_for(idle_timeout / 3);
+    //  Requests keep the session alive: together they span several
+    //  timeouts, so the session would have ended without them.
+    for (int c = 0; c < 8; c++){
+        advance_clock(idle_timeout * 2 / 3);
+        fixture.service.expire_idle_sessions();
+        test_check(fixture.service.status().agent_connected, "An active session ended.");
         client.call_tool("list_programs");
     }
-    fixture.service.expire_idle_sessions();
-    test_check(fixture.service.status().agent_connected, "An active session ended.");
 
-    std::this_thread::sleep_for(idle_timeout + std::chrono::milliseconds(500));
+    advance_clock(idle_timeout + std::chrono::seconds(1));
     fixture.service.expire_idle_sessions();
     status = fixture.service.status();
     test_check(!status.agent_connected, "An idle session is still shown as connected.");
@@ -657,6 +673,7 @@ void test_idle_session_expiry(Logger& logger, ThreadPool& thread_pool){
     McpTestClient again = fixture.make_client();
     again.initialize("idle-test");
     test_check(fixture.service.status().agent_connected, "A new session after expiry isn't shown.");
+    again.call_tool("list_programs");
 }
 
 
@@ -694,6 +711,34 @@ void check_last_stop(const json& status, const std::string& reason, const std::s
 AsyncTask after_delay(ThreadPool& thread_pool, std::chrono::milliseconds delay, std::function<void()> action){
     return thread_pool.dispatch_now_blocking([delay, action = std::move(action)]{
         std::this_thread::sleep_for(delay);
+        action();
+    });
+}
+
+//  Waits until "condition" is true, for at most 30 s: what the tests wait for
+//  happens on the server's threads, which can be slow under load. Returns
+//  whether it became true, so a test fails instead of hanging.
+bool poll_until(const std::function<bool()>& condition){
+    WallClock give_up = current_time() + std::chrono::seconds(30);
+    while (!condition()){
+        if (current_time() >= give_up){
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+}
+
+//  Runs "action" on the pool once "reads" (a count of reads of the program's
+//  status) goes up, e.g. to change the program's state after a
+//  wait_for_program call has read it, however long the call waited in the
+//  server's queue. Call it just before the call.
+AsyncTask after_status_read(ThreadPool& thread_pool, const std::atomic<size_t>& reads, std::function<void()> action){
+    size_t before = reads.load();
+    return thread_pool.dispatch_now_blocking([&reads, before, action = std::move(action)]{
+        //  Runs it anyway after the give-up time, so the test fails instead
+        //  of hanging.
+        poll_until([&]{ return reads.load() != before; });
         action();
     });
 }
@@ -783,7 +828,7 @@ void test_wait_for_program_change(Logger& logger, ThreadPool& thread_pool){
     call_ok(client, "start_program");
 
     WallClock start = current_time();
-    AsyncTask shiny = after_delay(thread_pool, std::chrono::milliseconds(200), [&]{
+    AsyncTask shiny = after_status_read(thread_pool, fixture.backend.program_status_calls, [&]{
         fixture.backend.set_program_stats("Sits: 40, Shinies: 1");
         fixture.backend.end_program_run(ProgramStopReason::FINISHED, "Found a shiny!");
     });
@@ -802,7 +847,7 @@ void test_wait_for_program_change(Logger& logger, ThreadPool& thread_pool){
 
     //  An error ends the next run.
     call_ok(client, "start_program");
-    AsyncTask error = after_delay(thread_pool, std::chrono::milliseconds(200), [&]{
+    AsyncTask error = after_status_read(thread_pool, fixture.backend.program_status_calls, [&]{
         fixture.backend.end_program_run(ProgramStopReason::PROGRAM_ERROR, "The console is not responding.");
     });
     result = call_ok(client, "wait_for_program", {{"timeout_s", 30}});
@@ -811,7 +856,7 @@ void test_wait_for_program_change(Logger& logger, ThreadPool& thread_pool){
     check_last_stop(result, "error", "The console is not responding.");
 
     //  The user starting it from the GUI is a change too.
-    AsyncTask user_start = after_delay(thread_pool, std::chrono::milliseconds(200), [&]{
+    AsyncTask user_start = after_status_read(thread_pool, fixture.backend.program_status_calls, [&]{
         fixture.backend.set_program_state(ProgramState::RUNNING);
     });
     result = call_ok(client, "wait_for_program", {{"timeout_s", 30}});
@@ -860,7 +905,7 @@ void test_wait_for_program_clamped(Logger& logger, ThreadPool& thread_pool){
     call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
     call_ok(client, "start_program");
 
-    AsyncTask stop = after_delay(thread_pool, std::chrono::milliseconds(200), [&]{
+    AsyncTask stop = after_status_read(thread_pool, fixture.backend.program_status_calls, [&]{
         fixture.backend.end_program_run(ProgramStopReason::FINISHED, "");
     });
     json result = call_ok(client, "wait_for_program", {{"timeout_s", 100000}});
@@ -879,7 +924,7 @@ void test_wait_for_program_clamped(Logger& logger, ThreadPool& thread_pool){
 
     //  At the cap, nothing is clamped.
     call_ok(client, "start_program");
-    AsyncTask stop_again = after_delay(thread_pool, std::chrono::milliseconds(200), [&]{
+    AsyncTask stop_again = after_status_read(thread_pool, fixture.backend.program_status_calls, [&]{
         fixture.backend.end_program_run(ProgramStopReason::FINISHED, "");
     });
     result = call_ok(client, "wait_for_program", {{"timeout_s", cap}});
@@ -948,7 +993,7 @@ void test_start_stop_wait_production_backend(Logger& logger, ThreadPool& thread_
         test_check(stopped.start_calls == 2 && stopped.stop_calls == 0, "The tracked program wasn't asked as expected.");
 
         //  The open program's state change, through the tracker, ends a wait.
-        AsyncTask change = after_delay(thread_pool, std::chrono::milliseconds(200), [&]{
+        AsyncTask change = after_status_read(thread_pool, stopped.status_reads, [&]{
             stopped.set_state(ProgramState::RUNNING);
         });
         WallClock start = current_time();
@@ -987,8 +1032,7 @@ void test_start_stop_wait_production_backend(Logger& logger, ThreadPool& thread_
         ScopeExit release_stop([&]{
             open.hold_stop = false;     //  before "stop" is waited for
         });
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
-        test_check(open.stop_calls == 1, "The program wasn't asked to stop.");
+        test_check(poll_until([&]{ return open.stop_calls == 1; }), "The program wasn't asked to stop.");
         start = current_time();
         check_status(call_ok(client, "program_status"), BENCH_SIT, "running", "Sits: 7");
         check_changed(call_ok(client, "wait_for_program", {{"timeout_s", 0.3}}), false, "didn't change");
@@ -1386,7 +1430,7 @@ void test_fast_travel_trip(Logger& logger, ThreadPool& thread_pool){
 
     //  What the program does when it arrives.
     const std::string arrived = NintendoSwitch::PokemonLZA::fast_travel_arrived_message(name);
-    AsyncTask flight = after_delay(thread_pool, std::chrono::milliseconds(200), [&]{
+    AsyncTask flight = after_status_read(thread_pool, fixture.backend.program_status_calls, [&]{
         fixture.backend.set_program_stats("Arrived: 1, Not Found: 0, Pursued: 0");
         fixture.backend.end_program_run(ProgramStopReason::FINISHED, arrived);
     });
@@ -1443,7 +1487,7 @@ void test_fast_travel_errors(Logger& logger, ThreadPool& thread_pool){
     };
     for (const auto& run : runs){
         check_changed(call_ok(client, "start_program"), true);
-        AsyncTask failure = after_delay(thread_pool, std::chrono::milliseconds(200), [&]{
+        AsyncTask failure = after_status_read(thread_pool, fixture.backend.program_status_calls, [&]{
             fixture.backend.set_program_stats(run.first);
             fixture.backend.end_program_run(ProgramStopReason::PROGRAM_ERROR, run.second);
         });

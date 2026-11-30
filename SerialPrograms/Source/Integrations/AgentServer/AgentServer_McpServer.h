@@ -35,6 +35,7 @@
 
 #include <stdint.h>
 #include <chrono>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -104,6 +105,10 @@ struct McpServerConfig{
     std::vector<std::string> allowed_hosts;
 
     std::chrono::milliseconds session_idle_timeout = DEFAULT_SESSION_IDLE_TIMEOUT;
+
+    //  The time that sessions' idle times are measured with. Tests replace it
+    //  with a clock they advance themselves.
+    std::function<std::chrono::steady_clock::time_point()> session_clock = std::chrono::steady_clock::now;
 };
 
 
