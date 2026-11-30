@@ -4,6 +4,7 @@
  *
  */
 
+#include <algorithm>
 #include <chrono>
 #include <functional>
 #include <map>
@@ -11,6 +12,8 @@
 #include "Common/Cpp/Logging/GlobalLogger.h"
 #include "Common/Cpp/Logging/LastLogTracker.h"
 #include "CommonFramework/ImageTypes/ImageRGB32.h"
+#include "Common/Cpp/Filesystem/FileIO.h"
+#include "Common/Cpp/Filesystem/Filesystem.h"
 #include "CommonFramework/Panels/OptionsPanel.h"
 #include "CommonFramework/VideoPipeline/VideoFeed.h"
 #include "CommonTools/OCR/OCR_Routines.h"
@@ -159,8 +162,9 @@ void run_on_controller(TrackableConsole& console, const std::function<void(Abstr
 
 
 
-ProgramBackend::ProgramBackend()
+ProgramBackend::ProgramBackend(std::string output_folder)
     : m_programs(read_program_lists())
+    , m_output_folder(std::move(output_folder))
 {
     ProgramTracker::instance().add_state_listener(*this);
 }
@@ -236,6 +240,47 @@ AgentProgramOptions ProgramBackend::set_options(const JsonObject& changes){
         throw rejected_options_error(errors);
     }
     return ret;
+}
+
+std::string ProgramBackend::program_output_folder(){
+    return Filesystem::current_path().string_slash_normalized() + "/";
+}
+
+std::optional<std::string> ProgramBackend::read_output_file(const std::string& file_name) const{
+    //  The tools check the name; a plain name is all this may ever read.
+    if (file_name.empty() || Filesystem::Path(file_name).filename().string() != file_name){
+        throw AgentToolError("\"" + file_name + "\" isn't a plain file name.");
+    }
+    const Filesystem::Path path(m_output_folder + file_name);
+    if (!Filesystem::exists(path)){
+        return std::nullopt;
+    }
+    const std::string where = "\"" + file_name + "\" in SerialPrograms' output folder";
+    if (!Filesystem::is_regular_file(path)){
+        throw AgentToolError(where + " isn't a file; ask the user to check it, or use another name");
+    }
+    FileIO file(path, FileMode::READ | FileMode::BINARY);
+    if (!file.is_open()){
+        throw AgentToolError(where + " can't be opened; ask the user to check it");
+    }
+
+    //  Reads at most one byte past the limit, however large the file is.
+    std::string text;
+    char buffer[64 * 1024];
+    while (text.size() <= MAX_OUTPUT_FILE_BYTES){
+        size_t bytes = file.read(buffer, std::min(sizeof(buffer), MAX_OUTPUT_FILE_BYTES + 1 - text.size()));
+        if (bytes == 0){
+            break;
+        }
+        text.append(buffer, bytes);
+    }
+    if (text.size() > MAX_OUTPUT_FILE_BYTES){
+        throw AgentToolError(
+            where + " is larger than " + std::to_string(MAX_OUTPUT_FILE_BYTES / (1024 * 1024)) +
+            " MB, which no catalogue is; ask the user to check it, or use another name"
+        );
+    }
+    return text;
 }
 
 

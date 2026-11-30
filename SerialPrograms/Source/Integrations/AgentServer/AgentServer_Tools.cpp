@@ -14,6 +14,7 @@
 #include "VideoGames/PokemonLZA/Resources/PokemonLZA_TravelSpotNames.h"
 #include "AgentServer_Backend.h"
 #include "AgentServer_ConsoleTools.h"
+#include "AgentServer_BoxCatalogue.h"
 #include "AgentServer_Tools.h"
 
 namespace PokemonAutomation{
@@ -269,6 +270,22 @@ McpToolResult tool_list_locations(AgentBackend&, const json&){
 }
 
 
+McpToolResult tool_read_box_catalogue(AgentBackend& backend, const json& arguments){
+    const std::string basename = arguments["basename"].get<std::string>();
+    const std::string file_name = box_catalogue_file_name(basename);
+    std::optional<std::string> text = backend.read_output_file(file_name);
+    if (!text){
+        throw AgentToolError(
+            "there is no Box Sorter catalogue \"" + basename + "\" (" + file_name + ") in SerialPrograms' output folder. "
+            "Write one with a Box Sorter dry run: open_program \"PokemonLZA:BoxSorter\", "
+            "set_options {\"DRY_RUN\": true, \"OUTPUT_FILE\": \"" + basename + "\"}, start_program, "
+            "and wait_for_program until it has stopped with last_stop \"finished\"; then call read_box_catalogue again"
+        );
+    }
+    return McpToolResult::json_object(box_catalogue_result(file_name, *text));
+}
+
+
 const std::map<std::string, ToolFunction>& tool_table(){
     static const std::map<std::string, ToolFunction> table{
         {"list_programs", tool_list_programs},
@@ -289,6 +306,7 @@ const std::map<std::string, ToolFunction>& tool_table(){
         {"run_inputs", tool_run_inputs},
         {"cancel_all_commands_blocking", tool_cancel_all_commands_blocking},
         {"get_logs", tool_get_logs},
+        {"read_box_catalogue", tool_read_box_catalogue},
     };
     return table;
 }

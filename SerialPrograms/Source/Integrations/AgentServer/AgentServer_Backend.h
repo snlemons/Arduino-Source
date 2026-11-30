@@ -132,6 +132,11 @@ enum class TextLayout{
 };
 
 
+//  The largest program output file read_output_file() reads: a catalogue of
+//  all 32 boxes Box Sorter can sort is under 1 MB.
+const size_t MAX_OUTPUT_FILE_BYTES = 2 * 1024 * 1024;
+
+
 class AgentBackend{
 public:
     virtual ~AgentBackend() = default;
@@ -219,6 +224,12 @@ public:
     //  The arbitration of the controller between the agent's direct inputs,
     //  programs and the user.
     virtual AgentInputControl& input_control() = 0;
+    //  The contents of "file_name", a file programs write to SerialPrograms'
+    //  output folder (e.g. Box Sorter's catalogue), or nothing if there is
+    //  no such file. "file_name" is a plain file name the tools checked
+    //  (box_catalogue_file_name()). Throws AgentToolError if it isn't a file
+    //  that can be read, or is larger than MAX_OUTPUT_FILE_BYTES.
+    virtual std::optional<std::string> read_output_file(const std::string& file_name) const = 0;
 };
 
 

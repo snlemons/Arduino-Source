@@ -25,8 +25,9 @@ class ProgramBackend
 {
 public:
     //  Reads the program lists, which depend on the developer mode setting, so
-    //  construct it after the settings are loaded.
-    ProgramBackend();
+    //  construct it after the settings are loaded. read_output_file() reads
+    //  from "output_folder" (ending with '/'): by default, program_output_folder().
+    explicit ProgramBackend(std::string output_folder = program_output_folder());
     virtual ~ProgramBackend();
 
     virtual std::vector<AgentProgramInfo> list_programs() const override;
@@ -52,6 +53,13 @@ public:
     ControllerInputListener& user_input_observer(){
         return m_user_input_observer;
     }
+    virtual std::optional<std::string> read_output_file(const std::string& file_name) const override;
+
+    //  The folder programs write their output files to (ending with '/'):
+    //  they name them relative to the working directory, as Box Sorter does
+    //  its catalogue. On Windows and Linux that is USER_FILE_PATH(); on macOS
+    //  it is the folder that holds the app.
+    static std::string program_output_folder();
 
 private:
     //  ProgramTracker::StateListener
@@ -72,6 +80,7 @@ private:
         AgentInputControl& m_control;
     };
     UserInputObserver m_user_input_observer{m_input_control};
+    const std::string m_output_folder;
 };
 
 
