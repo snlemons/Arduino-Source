@@ -69,8 +69,33 @@ public:
         m_listeners.remove(listener);
     }
 
+    //  Observers are told about every input sent to the listeners, before
+    //  them (so a listener that throws doesn't keep an observer from
+    //  hearing it), but don't count as listeners: they don't enable inputs
+    //  (see has_listeners()). Observers must return quickly and not throw.
+    void add_observer(ControllerInputListener& observer){
+        m_observers.add(observer);
+    }
+    void remove_observer(ControllerInputListener& observer){
+        m_observers.remove(observer);
+    }
+
+    //  Whether a controller listens (a console has focus). Observers don't
+    //  count.
+    bool has_listeners() const{
+        return !m_listeners.empty();
+    }
+
 protected:
+    //  Sends "state" to the observers, then the listeners.
+    void report_input(ControllerInputState& state){
+        m_observers.run_method(&ControllerInputListener::run_controller_input, state);
+        m_listeners.run_method(&ControllerInputListener::run_controller_input, state);
+    }
+
+private:
     ListenerSet<ControllerInputListener> m_listeners;
+    ListenerSet<ControllerInputListener> m_observers;
 };
 
 
@@ -87,6 +112,11 @@ void global_input_clear_state();
 //  of switching to/from a console or starting/stopping a program.
 void global_input_add_listener(ControllerInputListener& listener);
 void global_input_remove_listener(ControllerInputListener& listener);
+
+//  Tell "observer" about every controller input sent to the listeners above,
+//  without enabling inputs (see ControllerInputSource::add_observer()).
+void global_input_add_observer(ControllerInputListener& observer);
+void global_input_remove_observer(ControllerInputListener& observer);
 
 
 

@@ -49,6 +49,16 @@ public:
             source->remove_listener(listener);
         }
     }
+    void add_observer(ControllerInputListener& observer){
+        for (ControllerInputSource* source : m_input_sources){
+            source->add_observer(observer);
+        }
+    }
+    void remove_observer(ControllerInputListener& observer){
+        for (ControllerInputSource* source : m_input_sources){
+            source->remove_observer(observer);
+        }
+    }
 
 
 private:
@@ -79,6 +89,12 @@ void global_input_add_listener(ControllerInputListener& listener){
 }
 void global_input_remove_listener(ControllerInputListener& listener){
     global_input_sources().remove_listener(listener);
+}
+void global_input_add_observer(ControllerInputListener& observer){
+    global_input_sources().add_observer(observer);
+}
+void global_input_remove_observer(ControllerInputListener& observer){
+    global_input_sources().remove_observer(observer);
 }
 
 
