@@ -13,6 +13,7 @@ namespace PokemonAutomation{
 namespace GameConsole{
 
 
+
 bool ConsoleProgramSession::try_shutdown(){
     ConsoleProgramSession::internal_stop_program();
     join_program_thread();
@@ -98,6 +99,11 @@ void ConsoleProgramSession::internal_run_program(ProgramEnvironment& env){
     ConsoleProgramEnvironment& lenv = static_cast<ConsoleProgramEnvironment&>(env);
 
     size_t controllers = lenv.console().controllers();
+
+    //  Start from an idle controller: drop whatever was queued before the
+    //  run began (by the keyboard, Discord's button commands or any other
+    //  outside input), so none of it runs ahead of the program's commands.
+    lenv.console().cancel_all_controllers_and_wait();
 
     //  Attach all the controllers to the scope so they can be cancelled from the top.
     FixedLimitVector<ControllerContext<AbstractController>> contexts(controllers);

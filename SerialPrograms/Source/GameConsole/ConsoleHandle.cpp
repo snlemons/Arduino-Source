@@ -116,6 +116,14 @@ void ConsoleHandle::cancel_all_controllers() noexcept{
         });
     }
 }
+void ConsoleHandle::cancel_all_controllers_and_wait(Milliseconds timeout) noexcept{
+    size_t total = m_data->m_session.controllers();
+    for (size_t c = 0; c < total; c++){
+        m_data->m_session.controller(c).try_run<AbstractController>([=](AbstractController& controller){
+            controller.cancel_all_and_wait(timeout);
+        });
+    }
+}
 
 
 
