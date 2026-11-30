@@ -23,6 +23,13 @@ const std::string BOX_SORTER_DRY_RUN_STEPS =
     "set_options {\"DRY_RUN\": true, \"OUTPUT_FILE\": \"<basename>\", \"NUM_BOXES\": <boxes>}, "
     "start_program, then wait_for_program until it has stopped with last_stop \"finished\"";
 
+std::string box_sorter_dry_run_steps(const std::string& basename){
+    const std::string placeholder = "<basename>";
+    std::string steps = BOX_SORTER_DRY_RUN_STEPS;
+    steps.replace(steps.find(placeholder), placeholder.size(), basename);
+    return steps;
+}
+
 
 
 namespace{

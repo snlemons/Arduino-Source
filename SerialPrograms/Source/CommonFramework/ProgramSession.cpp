@@ -286,7 +286,7 @@ void ProgramSession::update_historical_stats_with_current(){
 }
 
 
-std::string ProgramSession::start_program(){
+std::string ProgramSession::start_program(const PreStartCheck& check){
     m_logger.log("Received Program Start Request");
     std::lock_guard<Mutex> lg(m_lock);
 
@@ -298,6 +298,11 @@ std::string ProgramSession::start_program(){
 
     case ProgramState::STOPPED:{
         std::string error = check_validity();
+        if (error.empty() && check){
+            //  Under m_lock, which set_options() takes too, so the options
+            //  can't change through it between this check and the start.
+            error = check(m_instance->to_json());
+        }
         if (!error.empty()){
             m_logger.log(error, COLOR_RED);
             return error;

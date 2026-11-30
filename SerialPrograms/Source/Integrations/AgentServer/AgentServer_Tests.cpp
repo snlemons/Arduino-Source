@@ -389,8 +389,11 @@ public:
         status_reads++;
         return std::nullopt;
     }
-    virtual std::string async_start() override{
+    virtual std::string async_start(const PreStartCheck& check) override{
         start_calls++;
+        if (start_error.empty() && check){
+            return check(start_options);
+        }
         return start_error;
     }
     virtual std::string async_stop() override{
@@ -411,6 +414,7 @@ public:
     }
 
     std::string start_error;        //  what async_start() returns
+    JsonValue start_options;        //  the options async_start()'s check sees
     std::atomic<bool> hold_stop{false};     //  async_stop() waits while it is true
     std::atomic<size_t> start_calls{0};
     std::atomic<size_t> stop_calls{0};
@@ -2316,8 +2320,9 @@ void test_box_catalogue_missing(Logger& logger, ThreadPool& thread_pool){
         call_fails(
             client, "read_box_catalogue", {{"basename", basename}},
             "there is no Box Sorter catalogue \"" + basename + "\" (" + basename + ".json) in SerialPrograms' output folder. "
-            "Write one with a Box Sorter dry run with OUTPUT_FILE \"" + basename + "\": " + BOX_SORTER_DRY_RUN_STEPS +
-            "; then call read_box_catalogue again"
+            "Write one with a Box Sorter dry run: open_program \"PokemonLZA:BoxSorter\", "
+            "set_options {\"DRY_RUN\": true, \"OUTPUT_FILE\": \"" + basename + "\", \"NUM_BOXES\": <boxes>}, "
+            "start_program, then wait_for_program until it has stopped with last_stop \"finished\"; then call read_box_catalogue again"
         );
     }
     test_check(fixture.backend.read_output_file_calls == 4, "The backend was not asked 4 times.");
@@ -2550,6 +2555,8 @@ void test_box_sorter_agent_rules(Logger& logger, ThreadPool& thread_pool){
 
     call_fails(client, "set_options", {{"options", {{"DRY_RUN", false}}}}, "set_options changed nothing: " + dry_run);
     call_fails(client, "set_options", {{"options", {{"DRY_RUN", "true"}}}}, "set_options changed nothing: " + dry_run);
+    call_fails(client, "set_options", {{"options", {{"DRY_RUN", 1}}}}, "set_options changed nothing: " + dry_run);
+    call_fails(client, "set_options", {{"options", {{"DRY_RUN", nullptr}}}}, "set_options changed nothing: " + dry_run);
     for (const auto& item : bad_basenames()){
         call_fails(
             client, "set_options", {{"options", {{"DRY_RUN", true}, {"OUTPUT_FILE", item.first}}}},
@@ -2573,17 +2580,75 @@ void test_box_sorter_agent_rules(Logger& logger, ThreadPool& thread_pool){
     call_fails(client, "start_program", json::object(), started + output_file(path_problem));
     fixture.backend.box_sorter_options.DRY_RUN = false;
     call_fails(client, "start_program", json::object(), started + dry_run + "\n- " + output_file(path_problem));
-    test_check(fixture.backend.start_program_calls == 0, "Box Sorter was started against the rules.");
+    check_status(call_ok(client, "program_status"), BOX_SORTER, "stopped", "");
 
     //  Allowed: a dry run with a plain basename.
     call_ok(client, "set_options", {{"options", {{"DRY_RUN", true}, {"OUTPUT_FILE", "agent_box_catalogue"}}}});
-    check_changed(call_ok(client, "start_program"), true);
-    test_check(fixture.backend.start_program_calls == 1, "Box Sorter wasn't started.");
+    check_status(call_ok(client, "start_program"), BOX_SORTER, "running", "");
     fixture.backend.end_program_run(ProgramStopReason::FINISHED, "");
 
     //  Other programs have no such rules.
     call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
     check_changed(call_ok(client, "start_program"), true);
+}
+
+
+//  Concurrent tool calls can't start Box Sorter without a dry run. A change
+//  checked for one program is refused if another is open by the time it
+//  would be made (here, Box Sorter opened by another call meanwhile), and
+//  Box Sorter checks its options as it starts, so a change made just before
+//  (here, by the user) is seen too.
+void test_box_sorter_agent_rules_races(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    fixture.backend.box_sorter_options.DRY_RUN = true;     //  as its saved settings had it
+
+    //  A change for Fast Travel To (which has no rules) lands after another
+    //  call opened Box Sorter.
+    call_ok(client, "open_program", {{"identifier", FAKE_FAST_TRAVEL_TO}});
+    fixture.backend.before_set_options = [&]{
+        fixture.backend.open_program(BOX_SORTER);
+    };
+    call_fails(client, "set_options", {{"options", {{"DRY_RUN", false}}}}, PROGRAM_CHANGED_ERROR);
+    fixture.backend.before_set_options = nullptr;
+    check_status(call_ok(client, "program_status"), BOX_SORTER, "stopped", "");
+    test_check((bool)fixture.backend.box_sorter_options.DRY_RUN, "A change for another program reached Box Sorter.");
+
+    //  Box Sorter's dry run is switched off just before it starts.
+    fixture.backend.before_start_program = [&]{
+        fixture.backend.box_sorter_options.DRY_RUN = false;
+    };
+    call_fails(
+        client, "start_program", json::object(),
+        "program '" + BOX_SORTER + "' wasn't started:\n- option 'DRY_RUN' must be true for agents"
+    );
+    fixture.backend.before_start_program = nullptr;
+    check_status(call_ok(client, "program_status"), BOX_SORTER, "stopped", "");
+}
+
+
+//  The production backend: the program tracker passes the start check to
+//  the program, which refuses Box Sorter without a dry run and starts it
+//  with one. Uses the tracker singleton: see
+//  test_production_backend_with_tracker().
+void test_box_sorter_agent_rules_production_backend(Logger& logger, ThreadPool& thread_pool){
+    CapturingLogger log(logger);
+    ProgramBackend backend;
+    AgentService service(log, thread_pool, backend);
+    start_on_free_port(service, AgentServiceFixture::default_config());
+    McpTestClient client(thread_pool, service.status().port, TEST_ACCESS_TOKEN);
+    client.initialize();
+
+    TrackedTestProgram open(BOX_SORTER, ProgramState::STOPPED);
+    open.start_options = from_nlohmann(json{{"NUM_BOXES", 1}, {"OUTPUT_FILE", "box_order"}, {"DRY_RUN", false}});
+    call_fails(
+        client, "start_program", json::object(),
+        "program '" + BOX_SORTER + "' wasn't started:\n- option 'DRY_RUN' must be true for agents"
+    );
+    open.start_options = from_nlohmann(json{{"NUM_BOXES", 1}, {"OUTPUT_FILE", "box_order"}, {"DRY_RUN", true}});
+    check_changed(call_ok(client, "start_program"), true);
+    test_check(open.start_calls == 2, "The tracked program wasn't asked twice.");
 }
 
 
@@ -2775,6 +2840,7 @@ void test_production_backend_with_tracker(Logger& logger, ThreadPool& thread_poo
     test_fast_travel_production_backend(logger, thread_pool);
     test_console_tools_production_backend(logger, thread_pool);
     test_box_catalogue_production_backend(logger, thread_pool);
+    test_box_sorter_agent_rules_production_backend(logger, thread_pool);
 }
 
 
@@ -2951,6 +3017,7 @@ void add_tests_AgentServer(UnitTestDatabase& database, ThreadPool& thread_pool){
     database.add<AgentServerTest>("AgentServer - read_box_catalogue with a deeply nested file", thread_pool, test_box_catalogue_deeply_nested);
     database.add<AgentServerTest>("AgentServer - Box Sorter dry run", thread_pool, test_box_sorter_dry_run);
     database.add<AgentServerTest>("AgentServer - Box Sorter only with a dry run and a plain OUTPUT_FILE", thread_pool, test_box_sorter_agent_rules);
+    database.add<AgentServerTest>("AgentServer - Box Sorter's rules hold for concurrent changes", thread_pool, test_box_sorter_agent_rules_races);
     database.add<AgentServerTest>("AgentServer - Box Sorter program's options", thread_pool, test_box_sorter_program_options);
     database.add<AgentServerTest>("AgentServer - Box catalogue fixture is in Box Sorter's format", thread_pool, test_box_catalogue_fixture_format);
 }

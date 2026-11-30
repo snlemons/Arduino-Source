@@ -16,6 +16,7 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <functional>
 #include <map>
 #include <stdexcept>
 #include <thread>
@@ -248,11 +249,15 @@ public:
         }
         return AgentProgramOptions{m_open->identifier, m_open_options->to_json()};
     }
-    virtual AgentProgramOptions set_options(const JsonObject& changes) override{
+    virtual AgentProgramOptions set_options(const std::string& identifier, const JsonObject& changes) override{
         set_options_calls++;
+        run_hook(before_set_options);
         std::lock_guard<Mutex> lg(m_lock);
         if (!m_open){
             throw AgentToolError(NO_OPEN_PROGRAM_ERROR);
+        }
+        if (m_open->identifier != identifier){
+            throw AgentToolError(PROGRAM_CHANGED_ERROR);
         }
         std::string error = program_busy_error(m_open->identifier, m_open->state);
         if (!error.empty()){
@@ -286,10 +291,12 @@ private:
 
 public:
     //  Like ProgramSession: a program starts only when stopped, and only if
-    //  its options are valid (see set_start_error()), and stops only while
-    //  running. Its latest run's end is cleared when it starts.
-    virtual void start_program(uint64_t program_id) override{
+    //  its options are valid (see set_start_error()) and "check" lets it,
+    //  under the lock set_options() takes, and stops only while running. Its
+    //  latest run's end is cleared when it starts.
+    virtual void start_program(uint64_t program_id, const PreStartCheck& check) override{
         start_program_calls++;
+        run_hook(before_start_program);
         std::lock_guard<Mutex> lg(m_lock);
         if (!m_open || m_open->program_id != program_id){
             throw AgentToolError(PROGRAM_CHANGED_ERROR);
@@ -299,6 +306,12 @@ public:
         }
         if (!m_start_error.empty()){
             throw AgentToolError(m_start_error);
+        }
+        if (check){
+            std::string error = check(m_open_options->to_json());
+            if (!error.empty()){
+                throw AgentToolError(error);
+            }
         }
         m_open->last_stop.reset();
         change_state(*m_open, ProgramState::RUNNING);
@@ -348,6 +361,11 @@ public:
     }
 
 private:
+    static void run_hook(const std::function<void()>& hook){
+        if (hook){
+            hook();
+        }
+    }
     void end_run(AgentProgramStatus& program, ProgramStopReason reason, std::string message){
         program.last_stop = ProgramStop(reason, std::move(message));
         program.last_stop->time = current_time();
@@ -367,6 +385,12 @@ public:
     FakeProgramOptions options;
     FakeFastTravelOptions fast_travel_options;
     FakeBoxSorterOptions box_sorter_options;
+
+    //  Run at the start of set_options() and start_program(), without the
+    //  lock: what another tool call or the user would do just before the
+    //  call takes effect. Set them only while no tool call is in flight.
+    std::function<void()> before_set_options;
+    std::function<void()> before_start_program;
 
     //  How long each list_programs call takes, to let clients overlap calls.
     std::atomic<std::chrono::milliseconds> list_programs_delay{std::chrono::milliseconds(0)};

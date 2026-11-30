@@ -33,11 +33,11 @@ public:
     virtual std::vector<AgentProgramInfo> list_programs() const override;
     virtual void open_program(const std::string& identifier) override;
     virtual std::optional<AgentProgramStatus> program_status() const override;
-    virtual void start_program(uint64_t program_id) override;
+    virtual void start_program(uint64_t program_id, const PreStartCheck& check) override;
     virtual void stop_program(uint64_t program_id) override;
     virtual StateChangeSignal& program_state_changes() override;
     virtual AgentProgramOptions get_options() const override;
-    virtual AgentProgramOptions set_options(const JsonObject& changes) override;
+    virtual AgentProgramOptions set_options(const std::string& identifier, const JsonObject& changes) override;
     virtual std::shared_ptr<const ImageRGB32> console_frame(uint64_t program_id) override;
     virtual AgentControllerStatus controller_status(uint64_t program_id) override;
     virtual bool press(uint64_t program_id, const InputStep& step, const ControllerGuard& guard) override;
@@ -45,6 +45,7 @@ public:
     virtual std::string read_text(const ImageViewRGB32& image, Language language, TextLayout layout) override;
     virtual std::vector<std::string> recent_log_lines(size_t count) override;
     virtual AgentInputControl& input_control() override;
+    virtual std::optional<std::string> read_output_file(const std::string& file_name) const override;
 
     //  What tells it that the user uses the controls (keyboard or gamepad
     //  input in the app), for the takeover rule (AgentInputControl). Its
@@ -53,7 +54,6 @@ public:
     ControllerInputListener& user_input_observer(){
         return m_user_input_observer;
     }
-    virtual std::optional<std::string> read_output_file(const std::string& file_name) const override;
 
     //  The folder programs write their output files to (ending with '/'):
     //  they name them relative to the working directory, as Box Sorter does

@@ -80,18 +80,19 @@ std::optional<std::pair<uint64_t, ProgramTrackingState>> open_tracked_program(){
     return ProgramTracker::instance().open_program_state();
 }
 
-//  ProgramTracker::start_program() or stop_program() on "program_id", if it
-//  is still the open program.
+//  "control" (ProgramTracker::start_program() or stop_program() on
+//  "program_id", with the program's answer in its argument), if it is still
+//  the open program.
 void control_program(
     uint64_t program_id,
-    std::string (ProgramTracker::*control)(uint64_t, std::string*)
+    const std::function<std::string(std::string* program_error)>& control
 ){
     std::optional<std::pair<uint64_t, ProgramTrackingState>> program = open_tracked_program();
     if (!program || program->first != program_id){
         throw AgentToolError(PROGRAM_CHANGED_ERROR);
     }
     std::string program_error;
-    std::string error = (ProgramTracker::instance().*control)(program_id, &program_error);
+    std::string error = control(&program_error);
     if (!error.empty()){
         //  It is no longer tracked, or is being destroyed: its panel closed.
         throw AgentToolError(PROGRAM_CHANGED_ERROR);
@@ -199,11 +200,15 @@ std::optional<AgentProgramStatus> ProgramBackend::program_status() const{
 //  these call the program session, which is thread-safe and tells the panel
 //  (on the GUI thread) about the state change. The program checks its state
 //  again, under its own lock.
-void ProgramBackend::start_program(uint64_t program_id){
-    control_program(program_id, &ProgramTracker::start_program);
+void ProgramBackend::start_program(uint64_t program_id, const PreStartCheck& check){
+    control_program(program_id, [&](std::string* program_error){
+        return ProgramTracker::instance().start_program(program_id, program_error, check);
+    });
 }
 void ProgramBackend::stop_program(uint64_t program_id){
-    control_program(program_id, &ProgramTracker::stop_program);
+    control_program(program_id, [&](std::string* program_error){
+        return ProgramTracker::instance().stop_program(program_id, program_error);
+    });
 }
 
 StateChangeSignal& ProgramBackend::program_state_changes(){
@@ -225,11 +230,11 @@ AgentProgramOptions ProgramBackend::get_options() const{
     return ret;
 }
 
-AgentProgramOptions ProgramBackend::set_options(const JsonObject& changes){
+AgentProgramOptions ProgramBackend::set_options(const std::string& identifier, const JsonObject& changes){
     AgentProgramOptions ret;
     std::vector<std::string> errors;
     std::string error = ProgramTracker::instance().set_options(
-        changes, errors,
+        identifier, changes, errors,
         ret.identifier, ret.options,
         OPTIONS_TIMEOUT
     );

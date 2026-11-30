@@ -118,27 +118,6 @@ McpToolResult start_stop_result(const AgentBackend& backend, const std::string& 
     return McpToolResult::json_object(std::move(result));
 }
 
-//  Refuses to start "status"'s program if its options break a rule for
-//  agents (AgentServer_OptionRules.h).
-void check_agent_option_rules(const AgentBackend& backend, const AgentProgramStatus& status){
-    if (!has_agent_option_rules(status.identifier)){
-        return;
-    }
-    AgentProgramOptions options = backend.get_options();
-    if (options.identifier != status.identifier){
-        throw AgentToolError(PROGRAM_CHANGED_ERROR);
-    }
-    std::vector<std::string> problems = agent_options_problems(status.identifier, to_nlohmann(options.options));
-    if (problems.empty()){
-        return;
-    }
-    std::string message = "program '" + status.identifier + "' wasn't started:";
-    for (const std::string& problem : problems){
-        message += "\n- " + problem;
-    }
-    throw AgentToolError(message);
-}
-
 McpToolResult tool_start_program(AgentBackend& backend, const json&){
     AgentProgramStatus status = open_program_status(backend);
     const std::string program = program_name(status.identifier);
@@ -155,10 +134,26 @@ McpToolResult tool_start_program(AgentBackend& backend, const json&){
     //  Refused while the agent's direct inputs are being sent, and keeps new
     //  ones from beginning while the program starts.
     AgentInputControl::ProgramStart start(backend.input_control());
-    check_agent_option_rules(backend, status);
+    //  The program checks its options against the rules for agents
+    //  (AgentServer_OptionRules.h) as it starts, under the lock its option
+    //  changes take, so no change can come between the check and the start.
+    PreStartCheck check;
+    std::string refused;
+    if (has_agent_option_rules(status.identifier)){
+        check = [&](const JsonValue& options){
+            std::vector<std::string> problems = agent_options_problems(status.identifier, to_nlohmann(options));
+            for (const std::string& problem : problems){
+                refused += "\n- " + problem;
+            }
+            return refused;
+        };
+    }
     try{
-        backend.start_program(status.program_id);
+        backend.start_program(status.program_id, check);
     }catch (const AgentToolError& e){
+        if (!refused.empty()){
+            throw AgentToolError(program + " wasn't started:" + refused);
+        }
         throw AgentToolError(
             program + " didn't start: \"" + e.what() + "\". "
             "Check its options and its console setup; if you can't fix what this names, ask the user."
@@ -263,22 +258,22 @@ McpToolResult tool_get_options(AgentBackend& backend, const json&){
 McpToolResult tool_set_options(AgentBackend& backend, const json& arguments){
     const json& changes = arguments["options"];
 
-    //  Early feedback: start_program checks the rules again.
-    std::optional<AgentProgramStatus> status = backend.program_status();
-    if (status){
-        std::vector<std::string> problems;
-        for (auto iter = changes.begin(); iter != changes.end(); ++iter){
-            std::string problem = agent_option_problem(status->identifier, iter.key(), iter.value());
-            if (!problem.empty()){
-                problems.emplace_back(std::move(problem));
-            }
-        }
-        if (!problems.empty()){
-            throw rejected_options_error(problems);
+    //  Checked against the rules for agents of the program they are for
+    //  (AgentServer_OptionRules.h); the backend refuses them if another
+    //  program is open by the time they would be made.
+    const std::string identifier = open_program_status(backend).identifier;
+    std::vector<std::string> problems;
+    for (auto iter = changes.begin(); iter != changes.end(); ++iter){
+        std::string problem = agent_option_problem(identifier, iter.key(), iter.value());
+        if (!problem.empty()){
+            problems.emplace_back(std::move(problem));
         }
     }
+    if (!problems.empty()){
+        throw rejected_options_error(problems);
+    }
 
-    AgentProgramOptions now = backend.set_options(from_nlohmann(changes).to_object_throw());
+    AgentProgramOptions now = backend.set_options(identifier, from_nlohmann(changes).to_object_throw());
 
     //  The named options as they are now.
     json all = to_nlohmann(now.options);
@@ -316,7 +311,7 @@ McpToolResult tool_read_box_catalogue(AgentBackend& backend, const json& argumen
     if (!text){
         throw AgentToolError(
             "there is no Box Sorter catalogue \"" + basename + "\" (" + file_name + ") in SerialPrograms' output folder. "
-            "Write one with a Box Sorter dry run with OUTPUT_FILE \"" + basename + "\": " + BOX_SORTER_DRY_RUN_STEPS +
+            "Write one with a Box Sorter dry run: " + box_sorter_dry_run_steps(basename) +
             "; then call read_box_catalogue again"
         );
     }

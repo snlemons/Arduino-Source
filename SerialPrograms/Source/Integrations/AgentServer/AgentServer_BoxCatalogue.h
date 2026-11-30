@@ -27,6 +27,9 @@ inline const std::string BOX_SORTER_IDENTIFIER = "PokemonLZA:BoxSorter";
 //  check that), and its errors quote them.
 extern const std::string BOX_SORTER_DRY_RUN_STEPS;
 
+//  BOX_SORTER_DRY_RUN_STEPS with "basename" in place of "<basename>".
+std::string box_sorter_dry_run_steps(const std::string& basename);
+
 //  The longest basename read_box_catalogue takes.
 const size_t MAX_BOX_CATALOGUE_BASENAME_LENGTH = 64;
 
