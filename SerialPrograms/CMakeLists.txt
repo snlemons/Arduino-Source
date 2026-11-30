@@ -338,6 +338,13 @@ pa_embed_text_file(
     ${CMAKE_CURRENT_BINARY_DIR}/Generated/AgentServer_AgentInputTestCasesJson.cpp
     "PokemonAutomation::AgentServer::agent_input_test_cases_json_text"
 )
+# The Box Sorter catalogue the agent API tests read (AgentServer_Tests.cpp).
+pa_embed_text_file(
+    SerialProgramsLib
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source/Integrations/AgentServer/AgentServer_TestBoxCatalogue.json
+    ${CMAKE_CURRENT_BINARY_DIR}/Generated/AgentServer_TestBoxCatalogueJson.cpp
+    "PokemonAutomation::AgentServer::test_box_catalogue_json_text"
+)
 
 # Apply common properties to both targets
 apply_common_target_properties(SerialProgramsLib)

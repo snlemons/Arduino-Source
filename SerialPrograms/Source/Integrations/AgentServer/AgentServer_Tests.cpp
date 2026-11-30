@@ -15,11 +15,15 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 #include "Common/Cpp/Concurrency/AsyncTask.h"
 #include "Common/Cpp/Concurrency/ThreadPool.h"
+#include "Common/Cpp/Filesystem/FileIO.h"
+#include "Common/Cpp/Filesystem/Filesystem.h"
 #include "Common/Cpp/Json/JsonTools.h"
 #include "Common/Cpp/Options/BatchOption.h"
 #include "Common/Cpp/Options/ConfigOptionChanges.h"
@@ -34,10 +38,14 @@
 #include "ControllerInput/Keyboard/KeyboardInput_State.h"
 #include "Integrations/ProgramTracker.h"
 #include "NintendoSwitch/Controllers/NintendoSwitch_ControllerButtons.h"
+#include "Pokemon/Pokemon_BoxCursor.h"
+#include "Pokemon/Pokemon_CollectedPokemonInfo.h"
+#include "VideoGames/PokemonLZA/Programs/PokemonLZA_BoxSorter.h"
 #include "VideoGames/PokemonLZA/Programs/PokemonLZA_FastTravelTo.h"
 #include "AgentServer_ConsoleTools.h"
 #include "AgentServer_InputSteps.h"
 #include "AgentServer_ProgramBackend.h"
+#include "AgentServer_RandomHex.h"
 #include "AgentServer_TestHarness.h"
 #include "AgentServer_Tests.h"
 
@@ -45,6 +53,10 @@ namespace PokemonAutomation{
 namespace AgentServer{
 
 using nlohmann::json;
+
+
+//  AgentServer_TestBoxCatalogue.json, compiled in (see CMakeLists.txt).
+const std::string& test_box_catalogue_json_text();
 
 
 
@@ -224,7 +236,7 @@ void test_list_programs_production_backend(Logger& logger, ThreadPool& thread_po
 
 
 const std::string BENCH_SIT = "PokemonLZA:ShinyHunt-BenchSit";
-const std::string BOX_SORTER = "PokemonLZA:BoxSorter";
+const std::string BOX_SORTER = FAKE_BOX_SORTER;
 
 //  Calls a tool that must succeed; returns its structuredContent.
 json call_ok(McpTestClient& client, const std::string& tool, const json& arguments = json::object()){
@@ -2215,6 +2227,326 @@ uint64_t program_status_console(uint64_t program_id){
 void test_console_tools_production_backend(Logger& logger, ThreadPool& thread_pool){
     CapturingLogger log(logger);
     ProgramBackend backend;
+//  ---- read_box_catalogue and the Box Sorter dry run ----
+
+//  AgentServer_TestBoxCatalogue.json: what Box Sorter writes for two boxes
+//  holding test_catalogue_pokemon() (test_box_catalogue_fixture_format()
+//  checks that), and what read_box_catalogue returns for it.
+std::vector<std::optional<Pokemon::CollectedPokemonInfo>> test_catalogue_pokemon(){
+    using Pokemon::CollectedPokemonInfo;
+    using Pokemon::PokemonType;
+    std::vector<std::optional<CollectedPokemonInfo>> slots(2 * Pokemon::BOX_ROWS * Pokemon::BOX_COLS);
+    auto pokemon = [](uint16_t dex, std::string slug, bool shiny, bool alpha, PokemonType primary, PokemonType secondary){
+        return CollectedPokemonInfo{
+            .preferences = nullptr,
+            .dex_number = dex,
+            .name_slug = std::move(slug),
+            .shiny = shiny,
+            .alpha = alpha,
+            .primary_type = primary,
+            .secondary_type = secondary,
+        };
+    };
+    slots[0] = pokemon(1, "chikorita", false, false, PokemonType::GRASS, PokemonType::NONE);
+    slots[1] = pokemon(4, "tepig", true, false, PokemonType::FIRE, PokemonType::NONE);
+    slots[3] = pokemon(26, "pikachu", false, true, PokemonType::ELECTRIC, PokemonType::NONE);
+    slots[7] = pokemon(154, "garchomp", true, true, PokemonType::DRAGON, PokemonType::GROUND);
+    slots[30] = pokemon(85, "flabebe", false, false, PokemonType::FAIRY, PokemonType::NONE);
+    slots[59] = pokemon(13, "fletchling", true, false, PokemonType::NORMAL, PokemonType::FLYING);
+    return slots;
+}
+
+json expected_test_catalogue(const std::string& file_name){
+    auto entry = [](int box, int slot, int row, int column, const char* species, const char* name, bool shiny, bool alpha){
+        return json{
+            {"box", box}, {"slot", slot}, {"row", row}, {"column", column},
+            {"species", species}, {"display_name", name}, {"shiny", shiny}, {"alpha", alpha},
+        };
+    };
+    return {
+        {"file", file_name},
+        {"boxes", 2},
+        {"slots", 60},
+        {"pokemon", 6},
+        {"shiny", 3},
+        {"entries", json::array({
+            entry(1, 1, 1, 1, "chikorita", "Chikorita", false, false),
+            entry(1, 2, 1, 2, "tepig", "Tepig", true, false),
+            entry(1, 4, 1, 4, "pikachu", "Pikachu", false, true),
+            entry(1, 8, 2, 2, "garchomp", "Garchomp", true, true),
+            entry(2, 1, 1, 1, "flabebe", "Flab\xc3\xa9" "b\xc3\xa9", false, false),
+            entry(2, 30, 5, 6, "fletchling", "Fletchling", true, false),
+        })},
+    };
+}
+
+
+//  read_box_catalogue returns a catalogue Box Sorter wrote, by basename.
+void test_box_catalogue_read(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    fixture.backend.set_output_file("box_order.json", test_box_catalogue_json_text());
+    fixture.backend.set_output_file("agent-boxes_2.json", test_box_catalogue_json_text());
+
+    json result = call_ok(client, "read_box_catalogue", {{"basename", "box_order"}});
+    test_check(result == expected_test_catalogue("box_order.json"), "Wrong catalogue: " + result.dump());
+    result = call_ok(client, "read_box_catalogue", {{"basename", "agent-boxes_2"}});
+    test_check(result == expected_test_catalogue("agent-boxes_2.json"), "Wrong catalogue: " + result.dump());
+    test_check(fixture.logger.contains("[AgentServer] Tool call: read_box_catalogue {\"basename\":\"box_order\"}"), "The call was not logged.");
+
+    //  No program needs to be open, and an open one doesn't matter.
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+    fixture.backend.set_program_state(ProgramState::RUNNING);
+    call_ok(client, "read_box_catalogue", {{"basename", "box_order"}});
+}
+
+
+//  A basename with no catalogue: an error that says how to write one.
+void test_box_catalogue_missing(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    fixture.backend.set_output_file("box_order.json", test_box_catalogue_json_text());
+
+    const std::vector<std::string> basenames{"agent_box_catalogue", "box_order-sorted", "Box_Order", std::string(64, 'a')};
+    for (const std::string& basename : basenames){
+        call_fails(
+            client, "read_box_catalogue", {{"basename", basename}},
+            "there is no Box Sorter catalogue \"" + basename + "\" (" + basename + ".json) in SerialPrograms' output folder. "
+            "Write one with a Box Sorter dry run: open_program \"PokemonLZA:BoxSorter\", "
+            "set_options {\"DRY_RUN\": true, \"OUTPUT_FILE\": \"" + basename + "\"}"
+        );
+    }
+    test_check(fixture.backend.read_output_file_calls == 4, "The backend was not asked 4 times.");
+}
+
+
+//  Anything but a plain, safe basename is refused before the backend reads
+//  anything: paths, "..", drives, extensions, other characters, devices.
+void test_box_catalogue_bad_names(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    fixture.backend.set_output_file("box_order.json", test_box_catalogue_json_text());
+
+    const std::string not_a_path = "basename must be a plain name, not a path";
+    const std::string characters = "basename may only have ASCII letters, digits, '_' and '-', at most 64 of them";
+    const std::vector<std::pair<std::string, std::string>> cases{
+        {"", "basename is empty"},
+        {"box_order.json", "pass the basename without \".json\" (Box Sorter's OUTPUT_FILE option), e.g. \"box_order\""},
+        {"../box_order.json", not_a_path},
+        {"../box_order", not_a_path},
+        {"..", not_a_path},
+        {"..\\box_order", not_a_path},
+        {"sub/box_order", not_a_path},
+        {"sub\\box_order", not_a_path},
+        {"/box_order", not_a_path},
+        {"\\\\server\\share\\box_order", not_a_path},
+        {"C:box_order", not_a_path},
+        {"C:\\Users\\box_order", not_a_path},
+        {"box_order:stream", not_a_path},
+        {"box.order", characters},
+        {".hidden", characters},
+        {"box order", characters},
+        {" box_order", characters},
+        {"box_order\n", characters},
+        {std::string("box\0order", 9), characters},
+        {"box*", characters},
+        {"%APPDATA%", characters},
+        {"~", characters},
+        {"Bo\xc3\xaete", characters},
+        {std::string(65, 'a'), characters},
+        {"CON", "\"CON\" names a device on Windows, not a file"},
+        {"nul", "\"nul\" names a device on Windows"},
+        {"Aux", "names a device on Windows"},
+        {"prn", "names a device on Windows"},
+        {"COM1", "names a device on Windows"},
+        {"lpt9", "names a device on Windows"},
+    };
+    for (const auto& item : cases){
+        call_fails(client, "read_box_catalogue", {{"basename", item.first}}, item.second);
+    }
+    call_fails(client, "read_box_catalogue", json::object(), "basename");
+    call_fails(client, "read_box_catalogue", {{"basename", 3}}, "basename");
+    call_fails(client, "read_box_catalogue", {{"basename", "box_order"}, {"path", "/"}}, "unknown argument");
+    test_check(fixture.backend.read_output_file_calls == 0, "The backend was asked to read a bad name.");
+
+    //  Names close to the refused ones are fine.
+    for (const char* basename : {"CONSOLE", "COM", "nul_boxes", "-", "_", "a-b_c"}){
+        call_fails(client, "read_box_catalogue", {{"basename", basename}}, "there is no Box Sorter catalogue");
+    }
+}
+
+
+//  A file that isn't a Box Sorter catalogue is refused, saying what is wrong;
+//  a species PA doesn't know has no display name.
+void test_box_catalogue_not_a_catalogue(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+
+    const std::vector<std::pair<std::string, std::string>> cases{
+        {"", "it isn't valid JSON"},
+        {"[{\"box\": 0,", "it isn't valid JSON"},
+        {"{\"box\": 0}", "it isn't a JSON array of slots"},
+        {"[3]", "a slot isn't an object: 3"},
+        {"[{\"row\": 0, \"column\": 0}]", "a slot has no valid \"box\""},
+        {"[{\"box\": -1, \"row\": 0, \"column\": 0}]", "a slot has no valid \"box\""},
+        {"[{\"box\": 0, \"row\": 5, \"column\": 0}]", "a slot has no valid \"row\""},
+        {"[{\"box\": 0, \"row\": 0, \"column\": 6}]", "a slot has no valid \"column\""},
+        {"[{\"box\": 0, \"row\": 0, \"column\": \"1\"}]", "a slot has no valid \"column\""},
+        {"[{\"box\": 0, \"row\": 0, \"column\": 0, \"name\": \"\", \"shiny\": false, \"alpha\": false}]", "a Pokemon's \"name\" isn't a species slug"},
+        {"[{\"box\": 0, \"row\": 0, \"column\": 0, \"name\": 25, \"shiny\": false, \"alpha\": false}]", "a Pokemon's \"name\" isn't a species slug"},
+        {"[{\"box\": 0, \"row\": 0, \"column\": 0, \"name\": \"pikachu\", \"alpha\": false}]", "a Pokemon has no true/false \"shiny\""},
+        {"[{\"box\": 0, \"row\": 0, \"column\": 0, \"name\": \"pikachu\", \"shiny\": 1, \"alpha\": false}]", "a Pokemon has no true/false \"shiny\""},
+        {"[{\"box\": 0, \"row\": 0, \"column\": 0, \"name\": \"pikachu\", \"shiny\": true}]", "a Pokemon has no true/false \"alpha\""},
+    };
+    for (const auto& item : cases){
+        fixture.backend.set_output_file("broken.json", item.first);
+        call_fails(
+            client, "read_box_catalogue", {{"basename", "broken"}},
+            "\"broken.json\" isn't a Box Sorter catalogue (" + item.second
+        );
+    }
+    call_fails(client, "read_box_catalogue", {{"basename", "broken"}}, "run Box Sorter again with dry run");
+
+    fixture.backend.set_output_file("empty.json", "[]");
+    json empty = call_ok(client, "read_box_catalogue", {{"basename", "empty"}});
+    test_check(
+        empty == json{{"file", "empty.json"}, {"boxes", 0}, {"slots", 0}, {"pokemon", 0}, {"shiny", 0}, {"entries", json::array()}},
+        "Wrong empty catalogue: " + empty.dump()
+    );
+
+    fixture.backend.set_output_file(
+        "unknown.json",
+        "[{\"box\": 3, \"row\": 4, \"column\": 5, \"name\": \"not-a-species\", \"shiny\": true, \"alpha\": false}]"
+    );
+    json unknown = call_ok(client, "read_box_catalogue", {{"basename", "unknown"}});
+    test_check(
+        unknown["boxes"] == 4 && unknown["entries"] == json::array({{
+            {"box", 4}, {"slot", 30}, {"row", 5}, {"column", 6},
+            {"species", "not-a-species"}, {"display_name", nullptr}, {"shiny", true}, {"alpha", false},
+        }}),
+        "Wrong catalogue with an unknown species: " + unknown.dump()
+    );
+}
+
+
+//  An agent's whole dry run: open Box Sorter, set it to a dry run with an
+//  output basename, start it, wait for it to finish, and read what it wrote.
+void test_box_sorter_dry_run(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    const std::string basename = "agent_box_catalogue";
+
+    check_status(call_ok(client, "open_program", {{"identifier", BOX_SORTER}}), BOX_SORTER, "stopped", "");
+    test_check(
+        get_options_of(client, BOX_SORTER) == json{{"NUM_BOXES", 1}, {"OUTPUT_FILE", "box_order"}, {"DRY_RUN", false}},
+        "Wrong default options: " + get_options_of(client, BOX_SORTER).dump()
+    );
+    json dry_run = {{"DRY_RUN", true}, {"OUTPUT_FILE", basename}, {"NUM_BOXES", 2}};
+    json changed = call_ok(client, "set_options", {{"options", dry_run}});
+    test_check(changed["options"] == dry_run, "set_options: wrong result: " + changed.dump());
+    test_check(get_options_of(client, BOX_SORTER) == dry_run, "The dry run options didn't stick.");
+
+    check_changed(call_ok(client, "start_program"), true);
+
+    //  What Box Sorter does: catalogue the boxes, and move nothing as it is a
+    //  dry run.
+    AsyncTask run = after_delay(thread_pool, std::chrono::milliseconds(200), [&]{
+        FakeBoxSorterOptions& options = fixture.backend.box_sorter_options;
+        test_check((bool)options.DRY_RUN, "Box Sorter was started without a dry run.");
+        fixture.backend.set_output_file((std::string)options.OUTPUT_FILE + ".json", test_box_catalogue_json_text());
+        fixture.backend.set_program_stats("Pokemon: 6, Empty Slots: 54, Compares: 0, Swaps: 0");
+        fixture.backend.end_program_run(ProgramStopReason::FINISHED, "");
+    });
+    json result = call_ok(client, "wait_for_program", {{"timeout_s", 30}});
+    run.wait_and_rethrow_exceptions();
+    check_status(result, BOX_SORTER, "stopped", "Pokemon: 6, Empty Slots: 54, Compares: 0, Swaps: 0");
+    check_last_stop(result, "finished", "");
+
+    json catalogue = call_ok(client, "read_box_catalogue", {{"basename", basename}});
+    test_check(catalogue == expected_test_catalogue(basename + ".json"), "Wrong catalogue: " + catalogue.dump());
+}
+
+
+//  The real Box Sorter has the fake one's options, with the same defaults
+//  and saved forms, so the dry run above is the real one's.
+void test_box_sorter_program_options(Logger&, ThreadPool&){
+    NintendoSwitch::PokemonLZA::BoxSorter program;
+    FakeBoxSorterOptions fake;
+    json real_options = to_nlohmann(program.to_json());
+    json fake_options = to_nlohmann(fake.to_json());
+    for (auto iter = fake_options.begin(); iter != fake_options.end(); ++iter){
+        test_check(
+            real_options.contains(iter.key()) && real_options[iter.key()] == iter.value(),
+            "Box Sorter's " + iter.key() + " isn't " + iter.value().dump() + ": " + real_options.dump()
+        );
+    }
+
+    JsonValue dry_run = from_nlohmann(json{{"DRY_RUN", true}, {"OUTPUT_FILE", "agent_box_catalogue"}, {"NUM_BOXES", 2}});
+    std::vector<std::string> errors = apply_option_changes(program.options(), *dry_run.to_object(), [&]{
+        return program.check_validity();
+    });
+    test_check(errors.empty(), "Box Sorter refused the dry run options: " + json(errors).dump());
+    json changed = to_nlohmann(program.to_json());
+    test_check(
+        changed["DRY_RUN"] == true && changed["OUTPUT_FILE"] == "agent_box_catalogue" && changed["NUM_BOXES"] == 2,
+        "Box Sorter didn't take the dry run options: " + changed.dump()
+    );
+}
+
+
+//  A folder of its own for one test, removed when it ends.
+class TestFolder{
+public:
+    TestFolder()
+        : path(ProgramBackend::program_output_folder() + "AgentServerTest-" + random_hex(8) + "/")
+    {
+        Filesystem::create_directories(path);
+    }
+    ~TestFolder(){
+        try{
+            Filesystem::remove_all(path);
+        }catch (const std::exception&){}
+    }
+
+    const std::string path;     //  ends with '/'
+};
+
+
+//  Writes exactly "text" to "path".
+void write_test_file(const std::string& path, const std::string& text){
+    FileIO file(path, FileMode::WRITE | FileMode::BINARY);
+    test_check(file.is_open() && file.write(text) == text.size(), "Can't write " + path);
+}
+
+
+//  The fixture is in Box Sorter's real format, byte for byte (with a UTF-8
+//  byte order mark and CRLF line endings): what save_boxes_data_to_json(),
+//  which Box Sorter writes its catalogue with, writes for
+//  test_catalogue_pokemon().
+void test_box_catalogue_fixture_format(Logger&, ThreadPool&){
+    TestFolder folder;
+    Pokemon::save_boxes_data_to_json(test_catalogue_pokemon(), folder.path + "box_order.json");
+    std::string written = file_to_string(folder.path + "box_order.json");
+    test_check(
+        written == test_box_catalogue_json_text(),
+        "AgentServer_TestBoxCatalogue.json isn't what Box Sorter writes now:\n" + written
+    );
+}
+
+
+//  The production backend reads catalogues from its output folder (a test
+//  folder here, not the app's): the one Box Sorter wrote, no other file, and
+//  nothing that isn't a small file. Its ProgramBackend listens to the
+//  tracker singleton: see test_production_backend_with_tracker().
+void test_box_catalogue_production_backend(Logger& logger, ThreadPool& thread_pool){
+    TestFolder folder;
+    CapturingLogger log(logger);
+    ProgramBackend backend(folder.path);
     AgentService service(log, thread_pool, backend);
     start_on_free_port(service, AgentServiceFixture::default_config());
     McpTestClient client(thread_pool, service.status().port, TEST_ACCESS_TOKEN);
@@ -2290,6 +2622,32 @@ void test_console_tools_production_backend(Logger& logger, ThreadPool& thread_po
         found |= line.get<std::string>().find(marker) != std::string::npos;
     }
     test_check(found, "get_logs doesn't show the app's latest log line.");
+
+    call_fails(client, "read_box_catalogue", {{"basename", "box_order"}}, "there is no Box Sorter catalogue \"box_order\"");
+    Pokemon::save_boxes_data_to_json(test_catalogue_pokemon(), folder.path + "box_order.json");
+    json catalogue = call_ok(client, "read_box_catalogue", {{"basename", "box_order"}});
+    test_check(catalogue == expected_test_catalogue("box_order.json"), "Wrong catalogue: " + catalogue.dump());
+
+    //  Not a file.
+    Filesystem::create_directories(folder.path + "folder.json/");
+    call_fails(client, "read_box_catalogue", {{"basename", "folder"}}, "\"folder.json\" in SerialPrograms' output folder isn't a file");
+
+    //  At most MAX_OUTPUT_FILE_BYTES.
+    write_test_file(folder.path + "largest.json", "[" + std::string(MAX_OUTPUT_FILE_BYTES - 2, ' ') + "]");
+    call_ok(client, "read_box_catalogue", {{"basename", "largest"}});
+    write_test_file(folder.path + "too_large.json", "[" + std::string(MAX_OUTPUT_FILE_BYTES - 1, ' ') + "]");
+    call_fails(client, "read_box_catalogue", {{"basename", "too_large"}}, "\"too_large.json\" in SerialPrograms' output folder is larger than 2 MB");
+
+    //  The backend itself reads only plain file names in its folder.
+    for (const char* name : {"", "../box_order.json", "sub/box_order.json", "/box_order.json"}){
+        bool refused = false;
+        try{
+            backend.read_output_file(name);
+        }catch (const AgentToolError&){
+            refused = true;
+        }
+        test_check(refused, std::string("The production backend read \"") + name + "\".");
+    }
 }
 
 
@@ -2301,6 +2659,7 @@ void test_production_backend_with_tracker(Logger& logger, ThreadPool& thread_poo
     test_options_production_backend(logger, thread_pool);
     test_fast_travel_production_backend(logger, thread_pool);
     test_console_tools_production_backend(logger, thread_pool);
+    test_box_catalogue_production_backend(logger, thread_pool);
 }
 
 
@@ -2470,6 +2829,13 @@ void add_tests_AgentServer(UnitTestDatabase& database, ThreadPool& thread_pool){
     database.add<AgentServerTest>("AgentServer - Input observers do not count as controller listeners", thread_pool, test_input_observers);
     database.add<AgentServerTest>("AgentServer - Controller errors during direct inputs", thread_pool, test_direct_input_controller_errors);
     database.add<AgentServerTest>("AgentServer - Direct inputs end when the service stops", thread_pool, test_direct_inputs_service_stop);
+    database.add<AgentServerTest>("AgentServer - read_box_catalogue", thread_pool, test_box_catalogue_read);
+    database.add<AgentServerTest>("AgentServer - read_box_catalogue with no such catalogue", thread_pool, test_box_catalogue_missing);
+    database.add<AgentServerTest>("AgentServer - read_box_catalogue refuses bad basenames", thread_pool, test_box_catalogue_bad_names);
+    database.add<AgentServerTest>("AgentServer - read_box_catalogue refuses files that aren't catalogues", thread_pool, test_box_catalogue_not_a_catalogue);
+    database.add<AgentServerTest>("AgentServer - Box Sorter dry run", thread_pool, test_box_sorter_dry_run);
+    database.add<AgentServerTest>("AgentServer - Box Sorter program's options", thread_pool, test_box_sorter_program_options);
+    database.add<AgentServerTest>("AgentServer - Box catalogue fixture is in Box Sorter's format", thread_pool, test_box_catalogue_fixture_format);
 }
 
 
