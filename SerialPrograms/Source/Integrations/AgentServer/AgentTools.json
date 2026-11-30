@@ -20,9 +20,39 @@
         "- Every tool call is shown to the user in SerialPrograms and written to its log.",
         "- `start_program` and `stop_program` start and stop the open program, as its Start/Stop button does. Programs such as shiny hunts can run for hours, so check on one with `wait_for_program` from time to time (it returns when the state changes, or after at most 240 s) instead of keeping one call open. Once a program has stopped, `last_stop` says why: `finished` (it ended by itself, e.g. Bench Sit stopping on a shiny), `stopped` (a stop request, or its panel closing) or `error` (with the error message).",
         "- `get_options` shows the open program's options, and `set_options` changes some of them by name. Check them before starting a program. They can't be changed while it runs.",
-        "- To fast travel in Pokemon Legends: Z-A, run the \"PokemonLZA:FastTravelTo\" program: `list_locations` lists the travel spots; `open_program` the program, `set_options` its `DESTINATION` to a travel spot's slug (and its `LANGUAGE` to the game's language, e.g. \"eng\", if it isn't already), `start_program` it, and call `wait_for_program` until it has stopped. Its `last_stop` is then `finished` with \"Arrived at <travel spot>.\", or `error` with what went wrong: the travel spot isn't in the fast travel list (not unlocked yet, or the wrong game language), or wild Pokemon are pursuing the player (get away from them first). Only travel spots the player has unlocked can be reached, and not the Battle Zones yet."
+        "- To fast travel in Pokemon Legends: Z-A, run the \"PokemonLZA:FastTravelTo\" program: `list_locations` lists the travel spots; `open_program` the program, `set_options` its `DESTINATION` to a travel spot's slug (and its `LANGUAGE` to the game's language, e.g. \"eng\", if it isn't already), `start_program` it, and call `wait_for_program` until it has stopped. Its `last_stop` is then `finished` with \"Arrived at <travel spot>.\", or `error` with what went wrong: the travel spot isn't in the fast travel list (not unlocked yet, or the wrong game language), or wild Pokemon are pursuing the player (get away from them first). Only travel spots the player has unlocked can be reached, and not the Battle Zones yet.",
+        "- The console tools work on the open program's console (its panel's controller and capture card): `screenshot` and `wait_and_observe` show the screen, `read_text` reads on-screen text with SerialPrograms' OCR (prefer it to reading text off a screenshot), `switch_status` shows the controller and video, and `get_logs` shows the app's recent log lines.",
+        "- Direct inputs (`press_buttons`, `move_stick`, `run_inputs`) are only sent while the open program is stopped: while it runs, it has the controller, and they are refused. Each call's inputs may last at most 30000 ms in total. They return a screenshot taken `settle_ms` after the inputs, unless observe is false. `cancel_all_commands_blocking` stops your inputs at once. Any program's state change ends an input call in flight, even a panel becoming ready or not.",
+        "- The user can take over the controller with the keyboard or a gamepad at any time. If a tool says the user has taken control, stop sending inputs, tell the user, and wait until they hand control back to you: don't resume on your own, even once inputs are accepted again.",
+        "- Input conventions: buttons A B X Y L R ZL ZR PLUS MINUS HOME CAPTURE LCLICK RCLICK; d-pad UP DOWN LEFT RIGHT (and UP_RIGHT etc.); combine with \"+\", e.g. \"L+R\" or \"ZL+A\". Sticks: a direction name (up, down_left, ...) or [x, y] in [-1, 1], +y = up. Boxes: [x, y, width, height] as fractions of the screen, (0, 0) = top-left. Menus need a short press (hold 80 ms) and about 300-800 ms to animate; walking is a stick held for a duration."
     ],
-    "definitions": {},
+    "definitions": {
+        "box": {
+            "type": "array",
+            "items": {"type": "number", "minimum": 0, "maximum": 1},
+            "minItems": 4,
+            "maxItems": 4,
+            "description": "Crop box [x, y, width, height] as fractions of the screen, (0, 0) = top-left; x + width and y + height at most 1. Omit for the full screen."
+        },
+        "stick": {
+            "anyOf": [
+                {"type": "string"},
+                {"type": "array", "items": {"type": "number", "minimum": -1, "maximum": 1}, "minItems": 2, "maxItems": 2}
+            ]
+        },
+        "settle_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000,
+            "default": 500,
+            "description": "How long after the inputs to take the screenshot, in ms."
+        },
+        "observe": {
+            "type": "boolean",
+            "default": true,
+            "description": "Return a screenshot after the inputs."
+        }
+    },
     "tools": [
         {
             "name": "list_programs",
@@ -98,6 +128,60 @@
             "hosts": ["app"],
             "description": "List every Pokemon Legends: Z-A travel spot (fast travel destination) in SerialPrograms' location database, in the fast travel menu's order: {\"locations\": [{\"slug\", \"display_name\"}, ...]}. slug names the travel spot (e.g. \"vert-pokemon-center\"); display_name is its English in-game name, numbered where several travel spots share one (\"Lumiose Sewers 1\"). The slugs are exactly the choices of the \"PokemonLZA:FastTravelTo\" program's DESTINATION option. A trip: open_program \"PokemonLZA:FastTravelTo\", set_options {\"DESTINATION\": \"<slug>\"}, start_program, then wait_for_program until it has stopped: last_stop is \"finished\" (\"Arrived at <display_name>.\") or \"error\" (not in the fast travel list: not unlocked yet, or its LANGUAGE option doesn't match the game; or pursued by wild Pokemon). The list includes travel spots the player hasn't unlocked yet. Fast Travel To refuses battle-zone-1, battle-zone-2 and battle-zone-3 for now (set_options says why): the fast travel list shows them with the same name and it can't tell them apart.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+        },
+        {
+            "name": "switch_status",
+            "hosts": ["app"],
+            "description": "The open program's console: program and state; inputs_allowed (whether direct inputs would be sent now) and inputs_refused_because; user_has_control (the user has used the keyboard, on any console's panel, or a gamepad in the last user_control_timeout_s seconds, so direct inputs are refused; after a takeover, wait for the user to hand control back even once it is false); agent_inputs_running (one of your direct-input calls is running); controller (ready, name, and error: why it can't take inputs); video (available, width and height, or error); limits (max_input_ms: the most input one call may send; user_control_timeout_s: how long after the user's last input they keep control); host (the SerialPrograms version). An error if no program is open. Works while a program runs.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+        },
+        {
+            "name": "screenshot",
+            "hosts": ["app"],
+            "description": "A screenshot of the open program's console, as a PNG image, plus its size (screenshot: width, height, frame_width, frame_height, box, scaled_for_size). Crop with box to zoom into details. Images wider than max_width (default 1280, at most 1920) are scaled down, and scaled down further (scaled_for_size: true) until its base64 data is at most 3,000,000 characters. Works while a program runs. An error if no program is open or there is no video (ask the user to select the capture card).",
+            "inputSchema": {"type": "object", "properties": {"box": {"$ref": "#/definitions/box"}, "max_width": {"type": "integer", "minimum": 64, "maximum": 1920, "description": "Scale the image down to at most this width (default 1280)."}}, "additionalProperties": false}
+        },
+        {
+            "name": "wait_and_observe",
+            "hosts": ["app"],
+            "description": "Wait duration_ms without pressing anything (e.g. for a loading screen), then take a screenshot as screenshot does (at most 1280 wide), plus waited_ms. Works while a program runs. An error if no program is open, if there is no video, and if the agent API shuts down during the wait.",
+            "inputSchema": {"type": "object", "properties": {"duration_ms": {"type": "integer", "minimum": 0, "maximum": 60000, "description": "How long to wait, in ms."}, "box": {"$ref": "#/definitions/box"}}, "required": ["duration_ms"], "additionalProperties": false}
+        },
+        {
+            "name": "read_text",
+            "hosts": ["app"],
+            "description": "Read on-screen text from the open program's console with SerialPrograms' OCR (the OCR library set in its Settings). Crop tightly around the text with box for the best results. Returns text (trimmed; empty if none was found), language, mode, box, and the width and height in pixels of the region read. Works while a program runs. An error if no program is open, if there is no video, and if the OCR data for the language isn't installed (ask the user to download it in Settings).",
+            "inputSchema": {"type": "object", "properties": {"box": {"$ref": "#/definitions/box"}, "mode": {"type": "string", "enum": ["block", "line", "word"], "default": "block", "description": "\"block\" for a paragraph, \"line\" for one line, \"word\" for one word."}, "language": {"type": "string", "enum": ["eng", "jpn", "spa", "fra", "deu", "ita", "kor", "chi_sim", "chi_tra"], "default": "eng", "description": "The text's language, e.g. \"eng\" or \"jpn\"."}}, "additionalProperties": false}
+        },
+        {
+            "name": "press_buttons",
+            "hosts": ["app"],
+            "description": "Press a button combination on the open program's console, repeat times: held hold_ms, then released release_ms. A direct input (see the instructions): refused, with nothing sent, while the open program is running or stopping, while the user has control of the controller, while another direct-input call or start_program is in progress, and if its inputs would last more than 30000 ms in total. Ends early, with an error that says why and how many presses were sent, if cancel_all_commands_blocking is called, the user takes control, or any program's state changes (a start or stop, or a panel becoming ready or not, also another panel's). Returns done, presses, input_ms and, with observe, settle_ms and a PNG screenshot (as screenshot returns).",
+            "inputSchema": {"type": "object", "properties": {"buttons": {"type": "string", "description": "Buttons and/or d-pad to press together, e.g. \"A\", \"L+R\", \"DOWN\"."}, "hold_ms": {"type": "integer", "minimum": 1, "maximum": 30000, "default": 80, "description": "How long to hold the buttons, in ms."}, "release_ms": {"type": "integer", "minimum": 0, "maximum": 30000, "default": 80, "description": "How long to release them after each press, in ms."}, "repeat": {"type": "integer", "minimum": 1, "maximum": 100, "default": 1, "description": "Press this many times."}, "observe": {"$ref": "#/definitions/observe"}, "settle_ms": {"$ref": "#/definitions/settle_ms"}}, "required": ["buttons"], "additionalProperties": false}
+        },
+        {
+            "name": "move_stick",
+            "hosts": ["app"],
+            "description": "Tilt a stick on the open program's console for duration_ms (walk, move a cursor, turn the camera), optionally while holding buttons, then release it. A direct input (see the instructions): refused, with nothing sent, while the open program is running or stopping, while the user has control of the controller, while another direct-input call or start_program is in progress, and if its inputs would last more than 30000 ms in total. Ends early, with an error that says why and how many presses were sent, if cancel_all_commands_blocking is called, the user takes control, or any program's state changes (a start or stop, or a panel becoming ready or not, also another panel's). Returns done, presses, input_ms and, with observe, settle_ms and a PNG screenshot (as screenshot returns).",
+            "inputSchema": {"type": "object", "properties": {"direction": {"$ref": "#/definitions/stick", "description": "Direction name (\"up\", \"down_left\", ...) or [x, y] in [-1, 1], +y = up."}, "duration_ms": {"type": "integer", "minimum": 1, "maximum": 30000, "default": 500, "description": "How long to hold the stick, in ms."}, "stick": {"type": "string", "enum": ["left", "right"], "default": "left"}, "buttons": {"type": "string", "description": "Buttons to hold at the same time, e.g. \"B\" to run."}, "observe": {"$ref": "#/definitions/observe"}, "settle_ms": {"$ref": "#/definitions/settle_ms"}}, "required": ["direction"], "additionalProperties": false}
+        },
+        {
+            "name": "run_inputs",
+            "hosts": ["app"],
+            "description": "Run a sequence of input steps back to back on the open program's console. Example: [{\"buttons\": \"DOWN\", \"repeat\": 3}, {\"buttons\": \"A\"}, {\"wait_ms\": 1000}, {\"left_stick\": \"up\", \"hold_ms\": 2000, \"release_ms\": 0}]. A step lasts repeat x (hold_ms + release_ms) + wait_ms, or just wait_ms if it presses nothing. A direct input (see the instructions): refused, with nothing sent, while the open program is running or stopping, while the user has control of the controller, while another direct-input call or start_program is in progress, and if its inputs would last more than 30000 ms in total. Ends early, with an error that says why and how many presses were sent, if cancel_all_commands_blocking is called, the user takes control, or any program's state changes (a start or stop, or a panel becoming ready or not, also another panel's). Returns done, presses, input_ms and, with observe, settle_ms and a PNG screenshot (as screenshot returns).",
+            "inputSchema": {"type": "object", "properties": {"steps": {"type": "array", "minItems": 1, "maxItems": 200, "items": {"type": "object", "description": "One input step. Set buttons and/or sticks to press something, or only wait_ms to pause.", "properties": {"buttons": {"type": "string", "description": "Buttons and/or d-pad to hold together, e.g. \"A\", \"L+R\", \"ZL+UP\"."}, "left_stick": {"$ref": "#/definitions/stick", "description": "Left stick: direction name (\"up\", \"down_left\") or [x, y] in [-1, 1]."}, "right_stick": {"$ref": "#/definitions/stick", "description": "Right stick (camera in most games), same format as left_stick."}, "hold_ms": {"type": "integer", "minimum": 1, "maximum": 30000, "default": 80, "description": "How long to hold the inputs, in ms."}, "release_ms": {"type": "integer", "minimum": 0, "maximum": 30000, "default": 80, "description": "Neutral time after releasing, before the next press, in ms."}, "repeat": {"type": "integer", "minimum": 1, "maximum": 100, "default": 1, "description": "Repeat this press and release this many times."}, "wait_ms": {"type": "integer", "minimum": 0, "maximum": 30000, "default": 0, "description": "Extra pause after the step (or the whole step if nothing is pressed), in ms."}}, "additionalProperties": false}}, "observe": {"$ref": "#/definitions/observe"}, "settle_ms": {"$ref": "#/definitions/settle_ms"}}, "required": ["steps"], "additionalProperties": false}
+        },
+        {
+            "name": "cancel_all_commands_blocking",
+            "hosts": ["app"],
+            "description": "Emergency stop for your direct inputs. Always works: it ends your direct-input call in flight at once (nothing more of it is sent, and that call returns an error) and waits for it to return. Then, unless the open program is running or stopping or the user has control, it cancels the controller's queued commands and releases every button and stick. It never touches a running program's inputs (cancelling them would break its run; use stop_program for that) or the user's. Returns cancelled_agent_inputs (whether one of your calls was running), controller_released and, if the controller wasn't released, a note that says why.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+        },
+        {
+            "name": "get_logs",
+            "hosts": ["app"],
+            "description": "The last count lines (at most 500) of SerialPrograms' whole log, oldest first: not only the open program's lines, but also other panels', the controllers', the agent API's (your tool calls) and their errors. Returns lines and count. Works while a program runs.",
+            "inputSchema": {"type": "object", "properties": {"count": {"type": "integer", "minimum": 1, "maximum": 500, "default": 30}}, "additionalProperties": false}
         }
     ]
 }

@@ -31,6 +31,8 @@
 #ifndef PokemonAutomation_AgentServer_Backend_H
 #define PokemonAutomation_AgentServer_Backend_H
 
+#include <functional>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -38,12 +40,17 @@
 #include "Common/Cpp/Time.h"
 #include "Common/Cpp/Json/JsonValue.h"
 #include "CommonFramework/Globals.h"
+#include "CommonFramework/Language.h"
 #include "Integrations/ProgramTrackerInterfaces.h"
+#include "AgentServer_InputControl.h"
+#include "AgentServer_InputSteps.h"
 #include "AgentServer_StateChangeSignal.h"
 
 namespace PokemonAutomation{
 
 class JsonObject;
+class ImageRGB32;
+class ImageViewRGB32;
 
 namespace AgentServer{
 
@@ -110,6 +117,19 @@ inline AgentToolError rejected_options_error(const std::vector<std::string>& err
     }
     return AgentToolError(message);
 }
+//  The controller of the open program's console.
+struct AgentControllerStatus{
+    bool ready = false;
+    std::string name;           //  e.g. "Nintendo Switch: Pro Controller"; may be empty
+    std::string error;          //  why it can't take inputs, or ""
+};
+
+//  How the text read_text reads is laid out.
+enum class TextLayout{
+    BLOCK,      //  a paragraph
+    LINE,       //  one line
+    WORD,       //  one word
+};
 
 
 class AgentBackend{
@@ -159,6 +179,46 @@ public:
     //  nested event loop (NESTED_EVENT_LOOP_ERROR), or the change couldn't
     //  be made in time.
     virtual AgentProgramOptions set_options(const JsonObject& changes) = 0;
+
+    //  ---- The open program's console: video, OCR, controller and log ----
+    //
+    //  "program_id" is the open program's, from its status. These throw
+    //  PROGRAM_CHANGED_ERROR if it isn't the open program any more, and
+    //  AgentToolError if it has no console or more than one (the agent API
+    //  supports single-console programs only). They don't check whether the
+    //  program is running: the tools do (see AgentServer_InputControl.h).
+
+    //  The console's latest video frame. Throws AgentToolError if there is
+    //  no video (e.g. no capture card selected).
+    virtual std::shared_ptr<const ImageRGB32> console_frame(uint64_t program_id) = 0;
+
+    //  The console's controller: whether it is ready, its name, and why it
+    //  can't take inputs ("" if it can).
+    virtual AgentControllerStatus controller_status(uint64_t program_id) = 0;
+
+    //  Queue one press of "step" on the console's controller, through
+    //  "guard" (the arbitration, see AgentInputControl): its buttons, d-pad and sticks held together for
+    //  step.hold_ms, then released. Returns at once (it doesn't wait for the
+    //  press to end), and whether it was queued (false: the guard refused).
+    //  Throws AgentToolError if the controller doesn't take it.
+    virtual bool press(uint64_t program_id, const InputStep& step, const ControllerGuard& guard) = 0;
+
+    //  Cancel the commands queued on the console's controller and release
+    //  every button and stick, through "guard". Returns at once, and
+    //  whether it was done. Throws AgentToolError if the controller is
+    //  missing or doesn't take it.
+    virtual bool release_controller(uint64_t program_id, const ControllerGuard& guard) = 0;
+
+    //  PA's OCR (the OCR library set in Global Settings) on "image". Throws
+    //  AgentToolError if the OCR data for "language" isn't installed.
+    virtual std::string read_text(const ImageViewRGB32& image, Language language, TextLayout layout) = 0;
+
+    //  The last "count" lines of the app's log, oldest first.
+    virtual std::vector<std::string> recent_log_lines(size_t count) = 0;
+
+    //  The arbitration of the controller between the agent's direct inputs,
+    //  programs and the user.
+    virtual AgentInputControl& input_control() = 0;
 };
 
 

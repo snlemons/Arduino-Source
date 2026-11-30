@@ -42,6 +42,9 @@ namespace AgentServer{
 //  The access token the fixture's service is started with.
 extern const std::string TEST_ACCESS_TOKEN;
 
+//  The contents of AgentInputTestCases.json, embedded at build time.
+const std::string& agent_input_test_cases_json_text();
+
 
 //  Throws std::runtime_error(message) if `condition` is false.
 void test_check(bool condition, const std::string& message);

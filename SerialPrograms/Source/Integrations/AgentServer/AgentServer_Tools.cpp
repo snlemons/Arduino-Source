@@ -13,6 +13,7 @@
 #include "Integrations/ProgramTrackerInterfaces.h"
 #include "VideoGames/PokemonLZA/Resources/PokemonLZA_TravelSpotNames.h"
 #include "AgentServer_Backend.h"
+#include "AgentServer_ConsoleTools.h"
 #include "AgentServer_Tools.h"
 
 namespace PokemonAutomation{
@@ -128,6 +129,9 @@ McpToolResult tool_start_program(AgentBackend& backend, const json&){
     case ProgramState::STOPPED:
         break;
     }
+    //  Refused while the agent's direct inputs are being sent, and keeps new
+    //  ones from beginning while the program starts.
+    AgentInputControl::ProgramStart start(backend.input_control());
     try{
         backend.start_program(status.program_id);
     }catch (const AgentToolError& e){
@@ -276,6 +280,15 @@ const std::map<std::string, ToolFunction>& tool_table(){
         {"get_options", tool_get_options},
         {"set_options", tool_set_options},
         {"list_locations", tool_list_locations},
+        {"switch_status", tool_switch_status},
+        {"screenshot", tool_screenshot},
+        {"wait_and_observe", tool_wait_and_observe},
+        {"read_text", tool_read_text},
+        {"press_buttons", tool_press_buttons},
+        {"move_stick", tool_move_stick},
+        {"run_inputs", tool_run_inputs},
+        {"cancel_all_commands_blocking", tool_cancel_all_commands_blocking},
+        {"get_logs", tool_get_logs},
     };
     return table;
 }

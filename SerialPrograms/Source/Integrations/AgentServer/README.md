@@ -56,6 +56,96 @@ The tools, their argument schemas and the instructions sent to agents are define
 | `get_options` | The open program's options: `{"identifier": ..., "options": {...}}`, where `options` is exactly what the program's settings save (`ProgramInstance::to_json()`): an object keyed by option name; a group of options is an object of its own options (with `"Enabled"` if it can be switched off). The console setup (controller, capture card) isn't included and can't be set. Readable while the program runs. Refused while a nested event loop runs on the GUI thread. Programs with tables can give long output. |
 | `set_options` | `{"options": {...}}`: some of `get_options`' keys with new values in the same form. For a group, only the keys named change; any other value replaces the option's value. All or nothing: unknown names and rejected values (wrong type, out of range, not a choice) each give one error, naming the option (`GROUP.KEY` inside groups), and nothing changes. Changes that make the options invalid (the options' own `check_validity()`, then the program's, `ProgramInstance::check_validity()`) give one error, naming all the changed options, since the check doesn't say which option is at fault. Hidden and read-only options can be set too: the saved form doesn't say which they are. Refused while the program is running or stopping, while a nested event loop runs on the GUI thread (e.g. the Restore Defaults confirmation box, which would then wipe the change), and when no program is open. Changes are made on the GUI thread, like the user's edits: the panel shows them at once, and they are saved when the user's would be (when the panel closes or another program opens). Returns the program and the changed options, read in the same GUI-thread call. |
 | `list_locations` | Every Legends Z-A travel spot, in the fast travel menu's order: exactly `{"locations": [{"slug", "display_name"}, ...]}` (the research bridge, `AgentIntegrations/ResearchBridge`, accepts nothing else). From PA's location database (`PokemonLZA::TRAVEL_SPOTS()`): each slug once, without the hyperspace entry point; `display_name` is the English in-game name, numbered where several travel spots share one ("Lumiose Sewers 1"). The slugs are the choices of the "Fast Travel To" program's (`PokemonLZA:FastTravelTo`) `DESTINATION` option, so a trip is `open_program` → `set_options {"DESTINATION": slug}` → `start_program` → `wait_for_program`: `last_stop` is `finished` ("Arrived at ...") or `error` (not in the fast travel list, or pursued by wild Pokémon). The program refuses `battle-zone-1/2/3` (its `check_validity()`, so `set_options` rejects them): the fast travel list shows all three as "Battle Zone", and `open_map_and_fly_to()` finds spots by the name it reads, so it can't tell them apart (it does tell the two Lumiose Sewers apart, by the map). They stay in the list because they are travel spots, and the research bridge's fixture has them. Static data: no backend, no GUI thread. This is the one tool that names a game: `AgentServer_Tools.cpp` includes `VideoGames/PokemonLZA/Resources/PokemonLZA_TravelSpotNames.h`, which has only the slugs and names. |
+| `switch_status` | The open program's console: `program`, `state`, `inputs_allowed` and `inputs_refused_because`, `user_has_control`, `agent_inputs_running`, `controller` (`ready`, `name`, `error`), `video` (`available`, `width`, `height` or `error`), `limits` (`max_input_ms`, `user_control_timeout_s`) and `host`. |
+| `screenshot` | `{"box"?: [x, y, w, h], "max_width"?: N}`. The open program's console's latest frame as a PNG image block (`{"type": "image", "data": <base64>, "mimeType": "image/png"}`) after the text block, cropped to `box` (fractions of the screen) and scaled down to `max_width` (default 1280, at most 1920), then further (`scaled_for_size`) until its base64 data is at most 3,000,000 characters (`AgentServer_ConsoleTools.h`), so a 4K or noisy frame can't make a huge result. `screenshot` gives its size. |
+| `wait_and_observe` | `{"duration_ms": N, "box"?: ...}`. Waits (at most 60 s), then a screenshot. |
+| `read_text` | `{"box"?: ..., "mode"?: "block" \| "line" \| "word", "language"?: "eng" ...}`. PA's OCR (the library chosen in Global Settings) on the region: `text` (trimmed), and the region's `width` and `height`. PR #1519's `"sparse"` mode is left out: PA's OCR (`OCR::ocr_read()`) has no page segmentation mode for it, and PaddleOCR wouldn't honour Tesseract's. |
+| `press_buttons`, `move_stick`, `run_inputs` | Direct inputs on the open program's console (PR #1519's input vocabulary, `AgentServer_InputSteps.h`), under the rules in *Controller arbitration* below. Return `done`, `presses`, `input_ms` and, unless `observe` is false, a screenshot `settle_ms` (default 500) after the inputs. `release_ms` defaults to 80 everywhere (PR #1519's `press_buttons` used 120; one default is less surprising). |
+| `cancel_all_commands_blocking` | Ends the agent's input call in flight at once, waits for it to return, then, unless the open program is running or stopping or the user has control, cancels the controller's queued commands (neutral). Returns `cancelled_agent_inputs`, `controller_released` and a `note` when it didn't release. |
+| `get_logs` | `{"count"?: N}` (default 30, at most 500). The last lines of the app's whole log (the log window's history): not filtered to the open program. |
+
+All of these except the direct inputs also work while a program runs.
+
+### Controller arbitration
+
+The console's controller is shared by the open program, the user's keyboard (or
+gamepad) in the GUI, the Discord bot and the agent's direct inputs
+(`AgentServer_InputControl.h`):
+
+- **Direct inputs only while no program runs.** The input tools refuse, before
+  sending anything, while the open program is running or stopping, and say why
+  and what to do (wait with `wait_for_program`, or `stop_program`).
+- **A program start ends them, and nothing of them runs ahead of the program.**
+  An input call claims the controller. Any program's state change ends the
+  claim (also a panel becoming ready or not, even another panel's; the tools
+  say so): `ProgramSession::start_program()` sets the program `RUNNING` (which
+  tells the agent backend, through the program tracker's state listeners)
+  before it starts the run's thread, whoever pressed Start (the GUI, Discord or
+  the agent). That notification ends the claim, then waits until no press is
+  being queued: a press counts itself in before it checks its claim, and the
+  notification ends the claims before it reads the count (sequentially
+  consistent atomics), so once it returns no agent press is being queued.
+  The wait holds no lock that the keyboard needs. Then every console
+  program's run begins by cancelling the controller's queued commands and
+  waiting for the controller to confirm (`internal_run_program()` of the
+  console program sessions), so presses queued before the start, even a 30 s
+  hold, are dropped, and the program's commands are queued behind the cancel.
+  This guarantee relies on that run-start cancel ("Console program runs start
+  from idle controllers"). No agent input runs ahead of, or
+  interleaved with, a program's commands, with one exception: the wait for a
+  press being queued is bounded (1 s) so that a controller that doesn't answer
+  can't freeze a start, and a press still stuck after that may land after the
+  run's cancel. The app logs a warning then. With a working controller,
+  queuing a single command never blocks; with a dead one, a start can take
+  about 2 s longer (1 s for this wait, 1 s for the run's cancel). The call
+  fails with `program '...' started`, and the agent API leaves the controller
+  to the program.
+  `start_program` is also refused while one of the agent's input calls is in
+  flight, and input calls while `start_program` is starting the program, for a
+  clear error.
+- **The user can take over at any time.** The agent backend observes the
+  app's keyboard and gamepad input (`global_input_add_observer()`: the input
+  the GUI's keyboard control sends to the controller, from any console's
+  panel; `AgentServiceManager` registers it). It is an observer, not a
+  listener, so it doesn't enable controller input: the gamepad tracker's
+  release gate (`GamepadInputGate`) still counts only the consoles that listen,
+  so a button held while focusing a console still has to be released first.
+  Any such input ends the agent's input call at once (nothing more is sent;
+  the user's input already replaced what was queued, and the agent API doesn't
+  touch the controller), and the tools say "the user took control of the
+  controller". The observers are told before the listeners, so the agent's
+  claim ends before the user's own command is queued, even if a listener
+  throws. Telling it never waits on the agent: it updates atomics, then wakes
+  the call with a short, non-blocking notify. The user then has control: direct inputs
+  are refused while they hold anything and for `USER_CONTROL_TIMEOUT` (10 s)
+  after their last input; `switch_status` shows it (`user_has_control`). The
+  agent is told to stop, tell the user and wait until they hand control back,
+  not to resume on its own (PR #1519's instructions also said to stop). At
+  most the one press being queued when the user takes over can land after
+  their input.
+- **Discord's button commands aren't arbitrated.** They go to the controller
+  directly (`ProgramTracker::run_controller_command()`), so a Discord "click"
+  can still mix with an agent input call.
+- **A cap per call.** A call's inputs may last at most `MAX_INPUT_MS` (30000 ms,
+  `AgentServer_InputSteps.h`; the schemas and tool descriptions say so) in
+  total, without the settle time. Every duration is at most `MAX_INPUT_MS` and
+  `repeat` at most 100, checked by the schema and again by `parse_step()` before
+  any arithmetic, so no sum can overflow. Longer calls are refused before
+  anything is sent. One input call runs at a time; a second is refused.
+- **Cancel always works.** `cancel_all_commands_blocking` ends the input call in
+  flight within milliseconds: the call only waits between presses, and the
+  cancel wakes it. It never cancels a running program's commands: unlike PR
+  #1519 (where the agent server was itself the running program), the controller's
+  queue may hold the open program's commands, and cancelling them would break
+  its run. Its release is atomic with program starts too (the same claim), so it
+  can't cancel a program's first commands. `stop_program` is the way to stop a
+  program.
+- **The user's keyboard is never blocked.** The agent API takes no lock on the
+  controller session, and holds none of its own while a press is queued. Each
+  press goes to the controller as one queued command through
+  `ProgramTracker::run_on_console()`, without the tracker's lock, so the
+  controller's issue lock, which keyboard input also takes, is held only to
+  queue it.
 
 ## Code
 
@@ -75,6 +165,9 @@ layer is upstream's Qt-free `Common/Cpp/HttpServer`.
 | `AgentServer_RandomHex.*` | Random session IDs and access tokens. |
 | `AgentServer_StateChangeSignal.*` | What `wait_for_program` waits on: each backend notifies it on state changes; the service cancels it when it stops. |
 | `AgentServer_FakeBackend.h` | The fake backend for the tests. |
+| `AgentServer_ConsoleTools.*` | The console tools (screenshot, OCR, direct inputs, cancel, logs) and the screenshot limits. |
+| `AgentServer_InputControl.*` | The arbitration of the controller between the agent's input calls, programs and the user, and cancel. |
+| `AgentServer_InputSteps.*`, `AgentInputTestCases.json` | The input vocabulary (buttons, d-pad, sticks, steps), `MAX_INPUT_MS`, and the test cases. From PR #1519, with bounded durations. |
 | `AgentServer_TestHarness.*`, `AgentServer_Tests.*`, `agent_mcp_client_check.py` | The tests (see below). |
 | `../AgentServiceSettings.*` | The "Agent API (MCP)" Global Settings group. |
 | `../AgentServiceStatusText.*` | The group's status line, rendered from the service's status. |
@@ -164,6 +257,29 @@ the Discord integration does:
   id, state or `last_state_change` differ from the call's start. It never
   touches the GUI thread or holds the tracker's lock while waiting. Stopping the service cancels the signal first, so waits in flight end
   at once instead of holding up the app's exit for minutes.
+- The console tools use the open program's console: the tracked console of
+  the open program (`ProgramTrackingState::console_ids`; programs with no
+  console, or more than one, are refused), through
+  `ProgramTracker::run_on_console()`: on the HTTP handler's thread, without the
+  tracker's lock. The tracker keeps the console meanwhile: removing it (its
+  panel closing, or a multi-console program changing its number of consoles)
+  cancels the call's `Cancellable`, which presses pass to the controller, and
+  waits for the call. A press waiting for a free slot in the controller's
+  queue then stops at once. One waiting for the controller's issue lock, held
+  by a keyboard or Discord command stuck on the full queue of a controller
+  that doesn't answer, waits for that command: closing the panel then takes as
+  long as tearing that controller down already does. Screenshots are the video session's latest frame, as the Discord bot's
+  screenshot command takes them (the video session is thread-safe); they are
+  cropped, scaled and PNG-encoded (OpenCV) there. `read_text` runs PA's OCR
+  (`OCR::ocr_read()`) there too, as programs do on their threads. Presses and
+  the release go through the controller session (`try_run()`) to the
+  controller's `issue_full_controller_state()` and `cancel_all_commands()`:
+  each only queues a command and returns. Between presses the tools wait on
+  the backend's `StateChangeSignal` without any lock. No new threads, and no
+  Qt.
+- `get_logs` reads the app's log history (`global_last_log_history()`, what the
+  log window shows): the log users attach to error reports, which isn't meant
+  to hold secrets (the agent API never logs its token).
 
 Adding a tool: add it to `AgentTools.json`, add what it needs to `AgentBackend` (and
 both backends), add it to the table in `AgentServer_Tools.cpp`, and add tests.
@@ -206,7 +322,26 @@ tracker singleton run one after another in one registered test
 (`test_production_backend_with_tracker()`), the token, Host (including a
 missing or empty one) and Origin checks, concurrent connections, session idle
 expiry, service start/restart/stop, and that `AgentTools.json` and
-`AgentServer_Tools.cpp` list the same tools.
+`AgentServer_Tools.cpp` list the same tools. The console tools: PR #1519's
+input cases (`AgentInputTestCases.json`, with the bounds on durations),
+`screenshot` (a PNG image block, crop, scale, the size cap, bad boxes, no
+video, while running), `read_text` (the region, language and mode the OCR
+gets), `wait_and_observe`, `switch_status`, `get_logs`, the input tools (the
+presses the fake console records and their timing), refusal while running or
+stopping, the duration cap and overflowing durations (nothing is sent), cancel
+(the call ends at once, nothing more is sent, the controller is released, and a
+running program's is not), `start_program` refused during inputs, a program
+start mid-sequence and mid-hold (the call ends, the controller is left to the
+program), the user taking over (the call ends, inputs are refused for the
+timeout, the controller is left alone), a slow controller (a start waits for
+the press being queued and nothing is queued after it; the user's input
+doesn't wait), input observers not counting as listeners (the gamepad gate),
+controller errors (both errors kept),
+a second input call refused, the service stopping during inputs, and the
+production backend's screenshot, takeover listener and errors through the
+program tracker with a test console (video, no controller). The fake console
+never touches a device. The user's real keyboard can't be tested headless; the
+takeover tests feed the input listener as the app's input tracker does.
 
 They are ordinary command-line tests (registered in
 `ComputerPrograms_UnitTestRunner.cpp`), so CI runs them with the other tests. To run
@@ -227,7 +362,9 @@ The exit code is 0 when all pass. The other command-line tests need the
 (its slugs against the research bridge's test fixture, and, if the bridge's Python
 package can be imported, the bridge's own parser) with the Fast Travel To destination, `start_program`,
 `stop_program` and `wait_for_program` (a timeout, a wait above the cap that a
-concurrent `stop_program` ends, and the harmless repeats), two tool calls at once, a notification and a ping during a tool call, and a second
+concurrent `stop_program` ends, and the harmless repeats), `screenshot` (a PNG
+image block) and a short `press_buttons` (and its refusal while the program
+runs), two tool calls at once, a notification and a ping during a tool call, and a second
 session. It starts the app's agent test server itself:
 
 ```
