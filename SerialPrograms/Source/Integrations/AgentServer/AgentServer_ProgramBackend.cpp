@@ -14,6 +14,7 @@
 #include "Common/Cpp/Logging/GlobalLogger.h"
 #include "Common/Cpp/Logging/LastLogTracker.h"
 #include "CommonFramework/ImageTypes/ImageRGB32.h"
+#include "CommonFramework/Logging/Logger.h"
 #include "Common/Cpp/Filesystem/FileIO.h"
 #include "Common/Cpp/Filesystem/Filesystem.h"
 #include "CommonFramework/Panels/OptionsPanel.h"
@@ -107,7 +108,7 @@ std::string keyboard_held_names(const KeyboardInputState& state){
 
 //  The held gamepad buttons, as button names. Empty if none.
 std::string gamepad_held_names(const GamepadInputState& state){
-    if (state.controller_state.buttons == BUTTON_NONE){
+    if (state.controller_state.buttons == NintendoSwitch::BUTTON_NONE){
         return "";
     }
     return button_to_string(state.controller_state.buttons);

@@ -174,7 +174,8 @@ void KeyboardHidTracker::thread_loop(){
 
                 //  If state is neutral (or a forced neutral report), issue a stop.
                 if (force_neutral || neutral){
-                    report_input(KeyboardInputState());
+                    KeyboardInputState neutral_state;
+                    report_input(neutral_state);
 //                    cancel_all_commands();
                     last.clear();
                     last_neutral = true;

@@ -111,12 +111,13 @@ void GamepadTracker::thread_loop(){
             //  Part B: clear_state() forces exactly one neutral report so
             //  observers always see a clear, even when the last state was
             //  already neutral.
+            GamepadInputState neutral_state;
             try{
-                report_input(GamepadInputState());
+                report_input(neutral_state);
             }catch (Exception& error){
                 error.log(global_logger_tagged());
             }
-            last = GamepadInputState();
+            last = neutral_state;
             refresh = now + std::chrono::seconds(1);
         }else if (current != last || (!current.is_neutral() && now >= refresh)){
             try{
