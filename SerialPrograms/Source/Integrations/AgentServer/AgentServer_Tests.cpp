@@ -31,6 +31,7 @@
 #include "Common/Cpp/ScopeExit.h"
 #include "Common/Cpp/TestRunners/UnitTestDatabase.h"
 #include "CommonFramework/AudioPipeline/AudioFeed.h"
+#include "CommonFramework/Exceptions/ProgramFinishedException.h"
 #include "CommonFramework/ImageTypes/ImageRGB32.h"
 #include "CommonFramework/Logging/Logger.h"
 #include "CommonFramework/VideoPipeline/VideoFeed.h"
@@ -104,6 +105,16 @@ void test_tool_definitions_match_implementations(Logger&, ThreadPool&){
         "AgentTools.json defines " + json(defined).dump() + " but AgentServer_Tools.cpp implements " + json(implemented).dump()
     );
     test_check(!app_tool_definitions().instructions().empty(), "AgentTools.json has no instructions.");
+}
+
+
+//  ProgramFinishedException must keep the message it was constructed with,
+//  or last_stop.message and the finish notification come out empty.
+void test_program_finished_exception_message(Logger&, ThreadPool&){
+    test_check(
+        ProgramFinishedException("Arrived at Route 1").message() == "Arrived at Route 1",
+        "ProgramFinishedException lost its message."
+    );
 }
 
 
@@ -3039,6 +3050,7 @@ void add_tests_AgentServer(UnitTestDatabase& database, ThreadPool& thread_pool){
     database.add<AgentServerTest>("AgentServer - Box Sorter's rules hold for concurrent changes", thread_pool, test_box_sorter_agent_rules_races);
     database.add<AgentServerTest>("AgentServer - Box Sorter program's options", thread_pool, test_box_sorter_program_options);
     database.add<AgentServerTest>("AgentServer - Box catalogue fixture is in Box Sorter's format", thread_pool, test_box_catalogue_fixture_format);
+    database.add<AgentServerTest>("AgentServer - ProgramFinishedException keeps its message", thread_pool, test_program_finished_exception_message);
 }
 
 
