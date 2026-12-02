@@ -2371,8 +2371,8 @@ void test_console_tools_production_backend(Logger& logger, ThreadPool& thread_po
         test_check(call_ok(client, "switch_status")["user_has_control"] == true, "switch_status doesn't show the user's control.");
     }
     const std::string logs = call_ok(client, "get_logs", {{"count", 500}})["lines"].dump();
-    const std::string start = "user input holding state: {gamepad=00000000, keyboard=KEY_A, controller=never}";
-    const std::string end = "user input holding state: {gamepad=00000000, keyboard=none, controller=never}";
+    const std::string start = "User input holding started (source=keyboard), held=KEY_A";
+    const std::string end = "User input holding ended (source=keyboard)";
     test_check(logs.find(start) != std::string::npos, "The holding-state start log was not logged: " + logs);
     test_check(logs.find(end) != std::string::npos, "The holding-state release log was not logged: " + logs);
     {
