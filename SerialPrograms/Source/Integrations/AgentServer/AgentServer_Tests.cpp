@@ -44,6 +44,7 @@
 #include "VideoGames/PokemonLZA/Programs/PokemonLZA_BoxSorter.h"
 #include "VideoGames/PokemonLZA/Programs/PokemonLZA_FastTravelTo.h"
 #include "AgentServer_ConsoleTools.h"
+#include "AgentServer_InputControl.h"
 #include "AgentServer_InputSteps.h"
 #include "AgentServer_BoxCatalogue.h"
 #include "AgentServer_ProgramBackend.h"
@@ -3006,6 +3007,29 @@ void test_apply_option_changes_listener(Logger&, ThreadPool&){
 
 
 
+//  The staleness safety net: a held state stops blocking the agent once it
+//  has gone stale (no new input report for the window), but a live user who
+//  keeps re-reporting keeps their control.
+void test_user_holding_stale_net(Logger&, ThreadPool&){
+    StateChangeSignal wake;
+    //  A short window keeps the test fast in CI; production uses
+    //  USER_HOLDING_STALE_AFTER (30 s).
+    AgentInputControl control(wake, std::chrono::seconds(1));
+
+    control.on_user_input(false);
+    test_check(!control.user_control_error().empty(), "A fresh hold does not block the agent.");
+
+    bool stale = poll_until([&]{
+        return control.user_control_error().empty();
+    });
+    test_check(stale, "A held state that stopped reporting is still blocking the agent after the staleness window.");
+
+    //  A live user who re-reports keeps their control.
+    control.on_user_input(false);
+    test_check(!control.user_control_error().empty(), "A re-reported hold does not block the agent.");
+}
+
+
 void add_tests_AgentServer(UnitTestDatabase& database, ThreadPool& thread_pool){
     database.add<AgentServerTest>("AgentServer - Tool definitions match the implementations", thread_pool, test_tool_definitions_match_implementations);
     database.add<AgentServerTest>("AgentServer - MCP handshake and tool list", thread_pool, test_handshake_and_tool_list);
@@ -3071,6 +3095,7 @@ void add_tests_AgentServer(UnitTestDatabase& database, ThreadPool& thread_pool){
     database.add<AgentServerTest>("AgentServer - Box Sorter program's options", thread_pool, test_box_sorter_program_options);
     database.add<AgentServerTest>("AgentServer - Box catalogue fixture is in Box Sorter's format", thread_pool, test_box_catalogue_fixture_format);
     database.add<AgentServerTest>("AgentServer - ProgramFinishedException keeps its message", thread_pool, test_program_finished_exception_message);
+    database.add<AgentServerTest>("AgentServer - The staleness net stops a stale hold blocking the agent", thread_pool, test_user_holding_stale_net);
 }
 
 

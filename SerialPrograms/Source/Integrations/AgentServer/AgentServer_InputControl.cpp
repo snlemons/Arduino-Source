@@ -27,8 +27,9 @@ const std::chrono::milliseconds ISSUE_WAIT_TIMEOUT(1000);
 
 
 
-AgentInputControl::AgentInputControl(StateChangeSignal& wake)
-    : m_wake(wake)
+AgentInputControl::AgentInputControl(StateChangeSignal& wake, std::chrono::seconds stale_after)
+    : m_wake(wake),
+    m_holding_stale_after(stale_after)
 {}
 
 AgentInputControl::Claim AgentInputControl::claim() const{
@@ -102,11 +103,14 @@ std::string AgentInputControl::user_control_error() const{
     }
     const std::string stop = "stop sending inputs, tell the user, and wait until they hand control back to you; "
         "don't resume on your own";
+    const Clock::duration since = Clock::now() - Clock::time_point(Clock::duration(m_last_user_input.load()));
     if (m_user_holding.load()){
-        return "the user has taken control of the controller (they are using the keyboard or a gamepad in SerialPrograms), "
-            "so direct inputs are refused: " + stop;
+        if (since < m_holding_stale_after){
+            return "the user has taken control of the controller (they are using the keyboard or a gamepad in SerialPrograms), "
+                "so direct inputs are refused: " + stop;
+        }
+        return "";
     }
-    Clock::duration since = Clock::now() - Clock::time_point(Clock::duration(m_last_user_input.load()));
     if (since >= USER_CONTROL_TIMEOUT){
         return "";
     }
