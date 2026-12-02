@@ -163,6 +163,12 @@ public:
     //  nothing if "neutral". Ends the claims.
     void on_user_input(bool neutral);
 
+    //  Any thread; never waits on the agent: the user's controls changed to
+    //  holding only window-switch modifiers (Alt, Ctrl, Win), not a real
+    //  controller input. Clears the user's holding state without starting or
+    //  refreshing the USER_CONTROL_TIMEOUT window.
+    void clear_user_holding();
+
 
 private:
     EndReason end_reason(uint64_t cancels, const Claim& claim) const;

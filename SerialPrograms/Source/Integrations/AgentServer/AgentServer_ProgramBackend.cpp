@@ -17,6 +17,7 @@
 #include "CommonFramework/Panels/OptionsPanel.h"
 #include "CommonFramework/VideoPipeline/VideoFeed.h"
 #include "CommonTools/OCR/OCR_Routines.h"
+#include "ControllerInput/Keyboard/KeyboardInput_State.h"
 #include "Controllers/Controller.h"
 #include "Controllers/ControllerSession.h"
 #include "Integrations/ProgramTracker.h"
@@ -48,6 +49,34 @@ std::string heading_text(const std::string& display_name){
     }
     size_t end = display_name.find_last_not_of("- ");
     return display_name.substr(start, end - start + 1);
+}
+
+//  The keys that only switch windows (Alt, Ctrl, Win), and never the
+//  controller. After an Alt-Tab, the OS keeps these held while the user's
+//  fingers rest, so they must not claim the controller.
+bool is_window_switch_modifier(KeyboardKey key){
+    switch (key){
+        case KeyboardKey::KEY_LEFT_ALT:
+        case KeyboardKey::KEY_RIGHT_ALT:
+        case KeyboardKey::KEY_LEFT_CTRL:
+        case KeyboardKey::KEY_RIGHT_CTRL:
+        case KeyboardKey::KEY_LEFT_META:
+        case KeyboardKey::KEY_RIGHT_META:
+            return true;
+        default:
+            return false;
+    }
+}
+
+//  True if the keyboard state has any key that maps to the controller (not
+//  just a window-switch modifier).
+bool keyboard_state_has_controller_key(const KeyboardInputState& state){
+    for (KeyboardKey key : state.keys()){
+        if (!is_window_switch_modifier(key)){
+            return true;
+        }
+    }
+    return false;
 }
 
 std::vector<AgentProgramInfo> read_program_lists(){
@@ -397,6 +426,25 @@ AgentInputControl& ProgramBackend::input_control(){
 }
 
 void ProgramBackend::UserInputObserver::run_controller_input(ControllerInputState& state){
+    const KeyboardInputState* keyboard = dynamic_cast<const KeyboardInputState*>(&state);
+    if (keyboard != nullptr){
+        if (keyboard_state_has_controller_key(*keyboard)){
+            //  A real controller key is held: the user is using the
+            //  controller.
+            m_control.on_user_input(false);
+        }else if (!keyboard->keys().empty()){
+            //  Only window-switch modifiers (Alt, Ctrl, Win) are held: the
+            //  user is switching windows, not using the controller. Clear
+            //  the holding state without starting the USER_CONTROL_TIMEOUT
+            //  window.
+            m_control.clear_user_holding();
+        }else{
+            //  All keys released: the user let go.
+            m_control.on_user_input(true);
+        }
+        return;
+    }
+    //  Not a keyboard state (gamepad, etc.): use the default logic.
     m_control.on_user_input(state.is_neutral());
 }
 
