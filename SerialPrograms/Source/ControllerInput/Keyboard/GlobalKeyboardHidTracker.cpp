@@ -167,7 +167,11 @@ void KeyboardHidTracker::thread_loop(){
             }
             try{
 //                current.print();
-                if (current == last && last_press + std::chrono::milliseconds(1000) > now){
+                //  A forced clear (clear_state()) must always emit one neutral
+                //  report, even when the last report was already neutral within
+                //  the dedup window (e.g. the focus-out Alt+Tab lockout). Skip
+                //  the same-state dedup on a forced clear.
+                if (!force_neutral && current == last && last_press + std::chrono::milliseconds(1000) > now){
 //                    cout << "No state change." << endl;
                     break;
                 }

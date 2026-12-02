@@ -32,6 +32,7 @@
 #include "Common/Cpp/Options/StringOption.h"
 #include "Common/Cpp/Options/TimeDurationOption.h"
 #include "CommonFramework/ImageTypes/ImageRGB32.h"
+#include "ControllerInput/ControllerInput.h"
 #include "Integrations/ProgramTrackerInterfaces.h"
 #include "VideoGames/PokemonLZA/Resources/PokemonLZA_TravelSpotNames.h"
 #include "AgentServer_Backend.h"

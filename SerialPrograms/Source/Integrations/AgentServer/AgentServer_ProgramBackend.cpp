@@ -494,7 +494,7 @@ void ProgramBackend::UserInputObserver::run_controller_input(ControllerInputStat
             held_names = gamepad_held_names(*gamepad);
         }
         holding = !state.is_neutral();
-        m_control.on_user_input(holding, source);
+        m_control.on_user_input(state.is_neutral(), source);
     }
 
     //  Part E: log the holding transition (start/end) at DEBUG level, with

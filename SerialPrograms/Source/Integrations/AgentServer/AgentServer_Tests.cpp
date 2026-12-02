@@ -20,6 +20,7 @@
 #include <stdexcept>
 #include <thread>
 #include <vector>
+#include <QKeyEvent>
 #include "Common/Cpp/Concurrency/AsyncTask.h"
 #include "Common/Cpp/Concurrency/ThreadPool.h"
 #include "Common/Cpp/Filesystem/FileIO.h"
@@ -36,6 +37,7 @@
 #include "CommonFramework/Logging/Logger.h"
 #include "CommonFramework/VideoPipeline/VideoFeed.h"
 #include "ControllerInput/ControllerInput.h"
+#include "ControllerInput/Keyboard/GlobalKeyboardHidTracker.h"
 #include "ControllerInput/Keyboard/KeyboardInput_State.h"
 #include "Integrations/ProgramTracker.h"
 #include "NintendoSwitch/Controllers/NintendoSwitch_ControllerButtons.h"
@@ -2186,7 +2188,7 @@ void test_input_observers(Logger& logger, ThreadPool&){
     //  Now exercise the real tracker. No listener is needed for its clear to
     //  notify the observers. Every such clear must emit one neutral report,
     //  including when the last report was already neutral.
-    ControllerInputSource& keyboard = commands().keyboard();
+    KeyboardHidTracker& keyboard = global_keyboard_tracker();
     CountingInputListener keyboard_observer;
     CountingInputListener keyboard_listener;
     keyboard.add_observer(keyboard_observer);
@@ -2195,22 +2197,23 @@ void test_input_observers(Logger& logger, ThreadPool&){
         keyboard.remove_observer(keyboard_observer);
     });
     keyboard.clear_state();
-    test_check(poll_until([&]{ return keyboard_observer.count >= 1; }, WAIT_TIMEOUT), "A clear didn't notify an observer without a listener.");
+    test_check(poll_until([&]{ return keyboard_observer.count >= 1; }), "A clear didn't notify an observer without a listener.");
     test_check(keyboard_observer.neutral_count == 1, "The first clear didn't report exactly one neutral state.");
     keyboard.clear_state();
-    test_check(poll_until([&]{ return keyboard_observer.count >= 2; }, WAIT_TIMEOUT), "A clear after neutral didn't notify an observer without a listener.");
+    test_check(poll_until([&]{ return keyboard_observer.count >= 2; }), "A clear after neutral didn't notify an observer without a listener.");
     test_check(keyboard_observer.neutral_count == 2, "The second clear didn't report exactly one neutral state.");
 
     keyboard.add_listener(keyboard_listener);
-    commands().keyboard_key_down(1, KeyboardKey::KEY_B);
-    test_check(poll_until([&]{ return keyboard_observer.count >= 3; }, WAIT_TIMEOUT), "The real keyboard didn't report a held key.");
+    QKeyEvent key_press(QEvent::Type::KeyPress, Qt::Key_B, Qt::NoModifier, "b");
+    keyboard.on_key_press(&key_press);
+    test_check(poll_until([&]{ return keyboard_observer.count >= 3; }), "The real keyboard didn't report a held key.");
     test_check(keyboard_listener.count == 1 && keyboard_listener.neutral_count == 0, "The keyboard listener didn't get only the held key.");
     keyboard.remove_listener(keyboard_listener);
     keyboard.clear_state();
-    test_check(poll_until([&]{ return keyboard_observer.count >= 4; }, WAIT_TIMEOUT), "The held-key clear didn't notify the observer.");
+    test_check(poll_until([&]{ return keyboard_observer.count >= 4; }), "The held-key clear didn't notify the observer.");
     test_check(keyboard_observer.neutral_count == 3, "The held-key clear didn't report exactly one neutral state.");
     keyboard.clear_state();
-    test_check(poll_until([&]{ return keyboard_observer.count >= 5; }, WAIT_TIMEOUT), "A clear after holding was released didn't notify the observer.");
+    test_check(poll_until([&]{ return keyboard_observer.count >= 5; }), "A clear after holding was released didn't notify the observer.");
     test_check(keyboard_observer.neutral_count == 4, "The repeated clear didn't report exactly one neutral state.");
     keyboard.remove_observer(keyboard_observer);
 }
@@ -2229,17 +2232,18 @@ void test_clear_user_control(Logger& logger, ThreadPool& thread_pool){
     ControllerInputListener& observer = fixture.backend.user_input_observer();
     source.add_observer(observer);
     KeyboardInputState keys;
-    keys.add(2, KeyboardKey::KEY_A);
+    keys.add(KeyboardKey::KEY_A);
     source.send(keys);
-    test_check(wait_for_user_control(client), "The held key didn't give the user control.");
+    test_check(call_ok(client, "switch_status")["user_has_control"] == true, "The held key didn't give the user control.");
     source.clear_state();
-    json result = call_ok(client, "switch_status", {});
-    test_check(result["user_has_control"] == true, "A focus-out neutral report erased user control.");
-    test_check(std::string(result["user_control_reason"]).find("until they have left the controls alone") != std::string::npos, "Wrong clear reason: " + std::string(result["user_control_reason"]));
-    call_fails_contains(client, "press_buttons", {{"buttons", "A"}, {"observe", false}}, "until they have left the controls alone", {});
+    WallClock cleared_at = current_time();
+    json status = call_ok(client, "switch_status");
+    test_check(status["user_has_control"] == true, "A focus-out neutral report erased user control.");
+    call_fails(client, "press_buttons", {{"buttons", "A"}, {"observe", false}}, "until they have left the controls alone for " + std::to_string(USER_CONTROL_TIMEOUT.count()) + " s");
     source.remove_observer(observer);
-    wait_wallclock(USER_CONTROL_TIMEOUT + 200ms);
+    std::this_thread::sleep_until(cleared_at + USER_CONTROL_TIMEOUT + std::chrono::milliseconds(200));
     call_ok(client, "press_buttons", {{"buttons", "A"}, {"observe", false}});
+    test_check(call_ok(client, "switch_status")["user_has_control"] == false, "The user still has control.");
 }
 
 
