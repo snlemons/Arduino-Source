@@ -141,6 +141,11 @@ void AgentInputControl::on_user_input(bool neutral){
     m_wake.notify();
 }
 
+void AgentInputControl::clear_user_holding() noexcept{
+    m_user_holding.store(false);
+    m_wake.notify();
+}
+
 
 
 AgentInputControl::InputCall::InputCall(AgentInputControl& control)

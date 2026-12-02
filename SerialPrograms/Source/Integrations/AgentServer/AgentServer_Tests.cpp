@@ -2273,6 +2273,26 @@ void test_console_tools_production_backend(Logger& logger, ThreadPool& thread_po
         call_fails(client, "press_buttons", {{"buttons", "A"}}, "is running, so direct inputs are refused");
         program.set_state(ProgramState::STOPPED);
 
+        //  Modifier-only keyboard states (the Alt of an Alt-Tab gesture)
+        //  do not count as the user taking control of the controller.
+        KeyboardInputState alt;
+        alt.add(KeyboardKey::KEY_LEFT_ALT);
+        backend.user_input_observer().run_controller_input(alt);
+        test_check(call_ok(client, "switch_status")["user_has_control"] == false, "A held Alt key took control of the controller.");
+
+        KeyboardInputState alt_ctrl;
+        alt_ctrl.add(KeyboardKey::KEY_LEFT_ALT);
+        alt_ctrl.add(KeyboardKey::KEY_LEFT_CTRL);
+        backend.user_input_observer().run_controller_input(alt_ctrl);
+        test_check(call_ok(client, "switch_status")["user_has_control"] == false, "Held Alt+Ctrl keys took control of the controller.");
+
+        //  A modifier plus a real controller key DOES count as user control.
+        KeyboardInputState alt_a;
+        alt_a.add(KeyboardKey::KEY_LEFT_ALT);
+        alt_a.add(KeyboardKey::KEY_A);
+        backend.user_input_observer().run_controller_input(alt_a);
+        test_check(call_ok(client, "switch_status")["user_has_control"] == true, "Held Alt+A did not take control of the controller.");
+
         //  The user's keyboard input, as the app's input tracker reports it.
         KeyboardInputState keys;
         keys.add(KeyboardKey::KEY_A);
