@@ -167,7 +167,7 @@ public:
     //  holding only window-switch modifiers (Alt, Ctrl, Win), not a real
     //  controller input. Clears the user's holding state without starting or
     //  refreshing the USER_CONTROL_TIMEOUT window.
-    void clear_user_holding() noexcept;
+    void clear_user_holding();
 
 
 private:
