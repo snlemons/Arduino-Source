@@ -3014,7 +3014,7 @@ void test_user_holding_stale_net(Logger&, ThreadPool&){
     StateChangeSignal wake;
     //  A short window keeps the test fast in CI; production uses
     //  USER_HOLDING_STALE_AFTER (30 s).
-    AgentInputControl control(wake, std::chrono::milliseconds(500));
+    AgentInputControl control(wake, std::chrono::seconds(1));
 
     control.on_user_input(false);
     test_check(!control.user_control_error().empty(), "A fresh hold does not block the agent.");
