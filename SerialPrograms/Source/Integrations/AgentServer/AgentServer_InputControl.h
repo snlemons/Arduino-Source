@@ -68,6 +68,14 @@ namespace AgentServer{
 //  inputs are refused.
 inline constexpr std::chrono::seconds USER_CONTROL_TIMEOUT(10);
 
+//  How long a *held* state stays "the user is holding" before the staleness
+//  net treats it as stale and stops blocking the agent. A live user keeps
+//  re-reporting, so this never cuts one off; it only breaks a stuck hold
+//  (e.g. a key whose release was lost) that stopped producing fresh reports.
+//  3x USER_CONTROL_TIMEOUT: comfortably above the 10 s "left it alone" window,
+//  so an actively held key is never mistaken for stale.
+inline constexpr std::chrono::seconds USER_HOLDING_STALE_AFTER(3 * USER_CONTROL_TIMEOUT);
+
 
 //  Runs "issue" (which queues commands on the controller) if the
 //  arbitration allows it, and returns whether it ran. Backends queue every
@@ -77,7 +85,9 @@ using ControllerGuard = std::function<bool(const std::function<void()>& issue)>;
 
 class AgentInputControl{
 public:
-    explicit AgentInputControl(StateChangeSignal& wake);
+    //  "wake" is signalled when the agent should re-check; "stale_after" is how
+    //  long a held state stays "the user is holding" before it goes stale.
+    explicit AgentInputControl(StateChangeSignal& wake, std::chrono::seconds stale_after = USER_HOLDING_STALE_AFTER);
 
     //  No program state change and no user input since the claim was made.
     struct Claim{
@@ -180,6 +190,7 @@ private:
 
 private:
     StateChangeSignal& m_wake;
+    std::chrono::seconds m_holding_stale_after;
 
     //  Read and changed without m_lock.
     std::atomic<uint64_t> m_cancels{0};
