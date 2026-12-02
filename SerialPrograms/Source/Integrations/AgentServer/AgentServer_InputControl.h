@@ -77,6 +77,22 @@ inline constexpr std::chrono::seconds USER_CONTROL_TIMEOUT(10);
 inline constexpr std::chrono::seconds USER_HOLDING_STALE_AFTER(3 * USER_CONTROL_TIMEOUT);
 
 
+//  Where a user input came from (keyboard or gamepad), for the DEBUG log.
+enum class AgentInputSource{
+    UNKNOWN,
+    KEYBOARD,
+    GAMEPAD,
+};
+inline std::string agent_input_source_name(AgentInputSource source){
+    switch (source){
+    case AgentInputSource::KEYBOARD: return "keyboard";
+    case AgentInputSource::GAMEPAD:  return "gamepad";
+    case AgentInputSource::UNKNOWN:
+    default:                         return "unknown";
+    }
+}
+
+
 //  Runs "issue" (which queues commands on the controller) if the
 //  arbitration allows it, and returns whether it ran. Backends queue every
 //  agent press and release through one (AgentBackend::press()).
@@ -171,7 +187,7 @@ public:
     //  Any thread; never waits on the agent (only a short, non-blocking
     //  notify): the user's controls (keyboard or gamepad) changed; they hold
     //  nothing if "neutral". Ends the claims.
-    void on_user_input(bool neutral);
+    void on_user_input(bool neutral, AgentInputSource source = AgentInputSource::UNKNOWN);
 
     //  Any thread; never waits on the agent: the user's controls changed to
     //  holding only window-switch modifiers (Alt, Ctrl, Win), not a real

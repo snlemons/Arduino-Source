@@ -78,6 +78,8 @@ private:
         {}
         virtual void run_controller_input(ControllerInputState& state) override;
         AgentInputControl& m_control;
+        //  Part E: track the holding transition (start/end) for the DEBUG log.
+        bool m_was_holding = false;
     };
     UserInputObserver m_user_input_observer{m_input_control};
     const std::string m_output_folder;

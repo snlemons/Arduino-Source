@@ -66,6 +66,8 @@ void KeyboardHidTracker::clear_state(){
         m_state_tracker.clear();
     }
 
+    m_force_neutral_report.store(true, std::memory_order_release);
+
     std::lock_guard<Mutex> lg(m_sleep_lock);
     m_cv.notify_all();
 }
@@ -150,13 +152,17 @@ void KeyboardHidTracker::thread_loop(){
 #endif
 
         bool neutral = current.is_neutral();
-//        cout << "neutral = " << neutral << endl;
+
+        //  Part B: clear_state() forces exactly one neutral report so observers
+        //  always see a clear on focus-out, even when the last state was
+        //  already neutral.
+        bool force_neutral = m_force_neutral_report.exchange(false, std::memory_order_acquire);
 
         //  Send the command.
         WallClock now;
         do{
             now = current_time();
-            if (neutral && last_neutral){
+            if (neutral && last_neutral && !force_neutral){
                 continue;
             }
             try{
@@ -166,9 +172,9 @@ void KeyboardHidTracker::thread_loop(){
                     break;
                 }
 
-                //  If state is neutral, just issue a stop.
-                if (neutral){
-                    report_input(current);
+                //  If state is neutral (or a forced neutral report), issue a stop.
+                if (force_neutral || neutral){
+                    report_input(KeyboardInputState());
 //                    cancel_all_commands();
                     last.clear();
                     last_neutral = true;

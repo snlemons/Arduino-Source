@@ -46,6 +46,10 @@ private:
     KeyboardStateTracker m_state_tracker;
 
     std::atomic<bool> m_stopping;
+    //  Part B: set by clear_state(), consumed by the tracker thread to emit
+    //  exactly one neutral report so observers always see a clear on focus-out,
+    //  even when the tracker's last state was already neutral.
+    std::atomic<bool> m_force_neutral_report{false};
 
     Mutex m_sleep_lock;
     ConditionVariable m_cv;
