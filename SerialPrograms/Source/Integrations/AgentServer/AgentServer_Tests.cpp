@@ -2049,6 +2049,19 @@ void test_direct_inputs_program_start_mid_hold(Logger& logger, ThreadPool& threa
     test_check(fixture.backend.presses().size() == 1 && fixture.backend.release_controller_calls == 0, "The program's controller was touched.");
 }
 
+//  An input source tells its observers (the agent API's takeover watch)
+//  about every input, but observers don't count as listeners, so they don't
+//  enable inputs: the gamepad's release gate (GamepadInputGate) only arms
+//  while a controller listens.
+class TestInputSource : public ControllerInputSource{
+public:
+    virtual void stop() noexcept override{}
+    virtual void clear_state() override{}
+    void send(ControllerInputState& state){
+        report_input(state);
+    }
+};
+
 
 //  The user's keyboard or gamepad input ends the agent's input call at once,
 //  without touching the controller, and refuses its inputs until the user
@@ -2135,18 +2148,6 @@ void test_direct_inputs_slow_controller(Logger& logger, ThreadPool& thread_pool)
 }
 
 
-//  An input source tells its observers (the agent API's takeover watch)
-//  about every input, but observers don't count as listeners, so they don't
-//  enable inputs: the gamepad's release gate (GamepadInputGate) only arms
-//  while a controller listens.
-class TestInputSource : public ControllerInputSource{
-public:
-    virtual void stop() noexcept override{}
-    virtual void clear_state() override{}
-    void send(ControllerInputState& state){
-        report_input(state);
-    }
-};
 struct CountingInputListener : public ControllerInputListener{
     virtual void run_controller_input(ControllerInputState&) override{
         count++;
