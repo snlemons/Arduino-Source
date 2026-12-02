@@ -2056,7 +2056,10 @@ void test_direct_inputs_program_start_mid_hold(Logger& logger, ThreadPool& threa
 class TestInputSource : public ControllerInputSource{
 public:
     virtual void stop() noexcept override{}
-    virtual void clear_state() override{}
+    virtual void clear_state() override{
+        KeyboardInputState released;
+        report_input(released);
+    }
     void send(ControllerInputState& state){
         report_input(state);
     }
@@ -2149,12 +2152,16 @@ void test_direct_inputs_slow_controller(Logger& logger, ThreadPool& thread_pool)
 
 
 struct CountingInputListener : public ControllerInputListener{
-    virtual void run_controller_input(ControllerInputState&) override{
-        count++;
+    virtual void run_controller_input(ControllerInputState& state) override{
+        ++count;
+        if (state.is_neutral()){
+            ++neutral_count;
+        }
     }
-    size_t count = 0;
+    std::atomic<size_t> count{0};
+    std::atomic<size_t> neutral_count{0};
 };
-void test_input_observers(Logger&, ThreadPool&){
+void test_input_observers(Logger& logger, ThreadPool&){
     TestInputSource source;
     CountingInputListener observer;
     CountingInputListener listener;
@@ -2175,6 +2182,64 @@ void test_input_observers(Logger&, ThreadPool&){
     source.remove_observer(observer);
     source.send(keys);
     test_check(observer.count == 2, "A removed observer was told.");
+
+    //  Now exercise the real tracker. No listener is needed for its clear to
+    //  notify the observers. Every such clear must emit one neutral report,
+    //  including when the last report was already neutral.
+    ControllerInputSource& keyboard = commands().keyboard();
+    CountingInputListener keyboard_observer;
+    CountingInputListener keyboard_listener;
+    keyboard.add_observer(keyboard_observer);
+    ScopeExit cleanup([&]{
+        keyboard.remove_listener(keyboard_listener);
+        keyboard.remove_observer(keyboard_observer);
+    });
+    keyboard.clear_state();
+    test_check(poll_until([&]{ return keyboard_observer.count >= 1; }, WAIT_TIMEOUT), "A clear didn't notify an observer without a listener.");
+    test_check(keyboard_observer.neutral_count == 1, "The first clear didn't report exactly one neutral state.");
+    keyboard.clear_state();
+    test_check(poll_until([&]{ return keyboard_observer.count >= 2; }, WAIT_TIMEOUT), "A clear after neutral didn't notify an observer without a listener.");
+    test_check(keyboard_observer.neutral_count == 2, "The second clear didn't report exactly one neutral state.");
+
+    keyboard.add_listener(keyboard_listener);
+    commands().keyboard_key_down(1, KeyboardKey::KEY_B);
+    test_check(poll_until([&]{ return keyboard_observer.count >= 3; }, WAIT_TIMEOUT), "The real keyboard didn't report a held key.");
+    test_check(keyboard_listener.count == 1 && keyboard_listener.neutral_count == 0, "The keyboard listener didn't get only the held key.");
+    keyboard.remove_listener(keyboard_listener);
+    keyboard.clear_state();
+    test_check(poll_until([&]{ return keyboard_observer.count >= 4; }, WAIT_TIMEOUT), "The held-key clear didn't notify the observer.");
+    test_check(keyboard_observer.neutral_count == 3, "The held-key clear didn't report exactly one neutral state.");
+    keyboard.clear_state();
+    test_check(poll_until([&]{ return keyboard_observer.count >= 5; }, WAIT_TIMEOUT), "A clear after holding was released didn't notify the observer.");
+    test_check(keyboard_observer.neutral_count == 4, "The repeated clear didn't report exactly one neutral state.");
+    keyboard.remove_observer(keyboard_observer);
+}
+
+
+//  Focus-out is a neutral state report followed by removal of the tracker's
+//  listener. It must not erase user control: an in-flight key-up arriving later
+//  would leave the agent believing the user was holding a controller key.
+void test_clear_user_control(Logger& logger, ThreadPool& thread_pool){
+    AgentServiceFixture fixture(logger, thread_pool);
+    McpTestClient client = fixture.make_client();
+    client.initialize();
+    call_ok(client, "open_program", {{"identifier", BENCH_SIT}});
+
+    TestInputSource source;
+    ControllerInputListener& observer = fixture.backend.user_input_observer();
+    source.add_observer(observer);
+    KeyboardInputState keys;
+    keys.add(2, KeyboardKey::KEY_A);
+    source.send(keys);
+    test_check(wait_for_user_control(client), "The held key didn't give the user control.");
+    source.clear_state();
+    json result = call_ok(client, "switch_status", {});
+    test_check(result["user_has_control"] == true, "A focus-out neutral report erased user control.");
+    test_check(std::string(result["user_control_reason"]).find("until they have left the controls alone") != std::string::npos, "Wrong clear reason: " + std::string(result["user_control_reason"]));
+    call_fails_contains(client, "press_buttons", {{"buttons", "A"}, {"observe", false}}, "until they have left the controls alone", {});
+    source.remove_observer(observer);
+    wait_wallclock(USER_CONTROL_TIMEOUT + 200ms);
+    call_ok(client, "press_buttons", {{"buttons", "A"}, {"observe", false}});
 }
 
 
@@ -2294,6 +2359,9 @@ void test_console_tools_production_backend(Logger& logger, ThreadPool& thread_po
         alt_a.add(KeyboardKey::KEY_A);
         backend.user_input_observer().run_controller_input(alt_a);
         test_check(call_ok(client, "switch_status")["user_has_control"] == true, "Held Alt+A did not take control of the controller.");
+        KeyboardInputState released;
+        backend.user_input_observer().run_controller_input(released);
+        test_check(call_ok(client, "switch_status")["user_has_control"] == true, "Releasing a held key gave up user control.");
 
         //  The user's keyboard input, as the app's input tracker reports it.
         KeyboardInputState keys;
@@ -2302,6 +2370,11 @@ void test_console_tools_production_backend(Logger& logger, ThreadPool& thread_po
         call_fails(client, "press_buttons", {{"buttons", "A"}}, "the user has taken control of the controller");
         test_check(call_ok(client, "switch_status")["user_has_control"] == true, "switch_status doesn't show the user's control.");
     }
+    const std::string logs = call_ok(client, "get_logs", {{"count", 500}})["lines"].dump();
+    const std::string start = "user input holding state: {gamepad=00000000, keyboard=KEY_A, controller=never}";
+    const std::string end = "user input holding state: {gamepad=00000000, keyboard=none, controller=never}";
+    test_check(logs.find(start) != std::string::npos, "The holding-state start log was not logged: " + logs);
+    test_check(logs.find(end) != std::string::npos, "The holding-state release log was not logged: " + logs);
     {
         //  Removing a console (its panel closing, or a multi-console program
         //  changing its number of consoles) cancels a run_on_console() call
@@ -3081,6 +3154,7 @@ void add_tests_AgentServer(UnitTestDatabase& database, ThreadPool& thread_pool){
     database.add<AgentServerTest>("AgentServer - Direct inputs and start_program", thread_pool, test_direct_inputs_and_program_start);
     database.add<AgentServerTest>("AgentServer - A program start during a long hold", thread_pool, test_direct_inputs_program_start_mid_hold);
     database.add<AgentServerTest>("AgentServer - The user takes control", thread_pool, test_user_takeover);
+    database.add<AgentServerTest>("AgentServer - A focus-out clear does not take control away", thread_pool, test_clear_user_control);
     database.add<AgentServerTest>("AgentServer - A slow controller holds up neither the user nor a start for long", thread_pool, test_direct_inputs_slow_controller);
     database.add<AgentServerTest>("AgentServer - Input observers do not count as controller listeners", thread_pool, test_input_observers);
     database.add<AgentServerTest>("AgentServer - Controller errors during direct inputs", thread_pool, test_direct_input_controller_errors);
