@@ -37,6 +37,7 @@
 #include "CommonFramework/Logging/Logger.h"
 #include "CommonFramework/VideoPipeline/VideoFeed.h"
 #include "ControllerInput/ControllerInput.h"
+#include "ControllerInput/Gamepad/GlobalGamepadTracker.h"
 #include "ControllerInput/Keyboard/GlobalKeyboardHidTracker.h"
 #include "ControllerInput/Keyboard/KeyboardInput_State.h"
 #include "Integrations/ProgramTracker.h"
@@ -2216,6 +2217,29 @@ void test_input_observers(Logger& logger, ThreadPool&){
     test_check(poll_until([&]{ return keyboard_observer.count >= 5; }), "A clear after holding was released didn't notify the observer.");
     test_check(keyboard_observer.neutral_count == 4, "The repeated clear didn't report exactly one neutral state.");
     keyboard.remove_observer(keyboard_observer);
+
+    //  The gamepad tracker (Part B) has the same contract: every clear
+    //  forces one neutral report, even when the last report was already
+    //  neutral. Its first loop iteration also forces one (m_reset starts
+    //  true), so the test allows for that extra report rather than counting
+    //  from zero.
+#ifdef PA_SDL
+    GamepadTracker& gamepad = global_gamepad_tracker();
+    gamepad.start();
+    CountingInputListener gamepad_observer;
+    gamepad.add_observer(gamepad_observer);
+    ScopeExit gamepad_cleanup([&]{
+        gamepad.remove_observer(gamepad_observer);
+        gamepad.stop();
+    });
+    gamepad.clear_state();
+    test_check(poll_until([&]{ return gamepad_observer.count >= 1; }), "The gamepad tracker's clear didn't notify an observer.");
+    test_check(gamepad_observer.neutral_count >= 1, "The gamepad tracker's clear wasn't a neutral state.");
+    gamepad.clear_state();
+    test_check(poll_until([&]{ return gamepad_observer.count >= 2; }), "A repeated gamepad clear didn't notify the observer again.");
+    test_check(gamepad_observer.count <= 3, "A gamepad clear reported more than one neutral state.");
+    test_check(gamepad_observer.neutral_count >= 2, "The gamepad tracker's clears weren't both neutral states.");
+#endif
 }
 
 
