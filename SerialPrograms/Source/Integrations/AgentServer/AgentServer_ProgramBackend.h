@@ -11,6 +11,7 @@
 #ifndef PokemonAutomation_AgentServer_ProgramBackend_H
 #define PokemonAutomation_AgentServer_ProgramBackend_H
 
+#include <atomic>
 #include "ControllerInput/ControllerInput.h"
 #include "Integrations/ProgramTracker.h"
 #include "AgentServer_Backend.h"
@@ -79,7 +80,9 @@ private:
         virtual void run_controller_input(ControllerInputState& state) override;
         AgentInputControl& m_control;
         //  Part E: track the holding transition (start/end) for the DEBUG log.
-        bool m_was_holding = false;
+        //  Atomic: run_controller_input() runs on the input tracker's thread,
+        //  and tests call it on the test thread.
+        std::atomic<bool> m_was_holding{false};
     };
     UserInputObserver m_user_input_observer{m_input_control};
     const std::string m_output_folder;
