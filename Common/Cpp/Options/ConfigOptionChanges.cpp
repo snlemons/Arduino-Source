@@ -270,11 +270,9 @@ std::vector<std::string> apply_option_changes(
                 errors.emplace_back(rejection(path_name(item.path), *item.value, *find_value(before, item.path), now));
             }
         }
-        if (errors.empty()){
-            std::string invalid_after = validity_error(options, check_validity);
-            if (!invalid_after.empty() && invalid_after != invalid_before){
-                errors.emplace_back("with " + option_names(requested) + " changed, the options are invalid: " + invalid_after);
-            }
+        std::string invalid_after = validity_error(options, check_validity);
+        if (!invalid_after.empty() && invalid_after != invalid_before){
+            errors.emplace_back("with " + option_names(requested) + " changed, the options are invalid: " + invalid_after);
         }
     }catch (...){
         errors.emplace_back("changing the options failed: " + exception_text());
