@@ -66,6 +66,8 @@ void KeyboardHidTracker::clear_state(){
         m_state_tracker.clear();
     }
 
+    m_force_neutral_report.store(true, std::memory_order_release);
+
     std::lock_guard<Mutex> lg(m_sleep_lock);
     m_cv.notify_all();
 }
@@ -150,25 +152,34 @@ void KeyboardHidTracker::thread_loop(){
 #endif
 
         bool neutral = current.is_neutral();
-//        cout << "neutral = " << neutral << endl;
+
+        //  Part B: clear_state() forces exactly one neutral report so observers
+        //  always see a clear on focus-out, even when the last state was
+        //  already neutral.
+        bool force_neutral = m_force_neutral_report.exchange(false, std::memory_order_acquire);
 
         //  Send the command.
         WallClock now;
         do{
             now = current_time();
-            if (neutral && last_neutral){
+            if (neutral && last_neutral && !force_neutral){
                 continue;
             }
             try{
 //                current.print();
-                if (current == last && last_press + std::chrono::milliseconds(1000) > now){
+                //  A forced clear (clear_state()) must always emit one neutral
+                //  report, even when the last report was already neutral within
+                //  the dedup window (e.g. the focus-out Alt+Tab lockout). Skip
+                //  the same-state dedup on a forced clear.
+                if (!force_neutral && current == last && last_press + std::chrono::milliseconds(1000) > now){
 //                    cout << "No state change." << endl;
                     break;
                 }
 
-                //  If state is neutral, just issue a stop.
-                if (neutral){
-                    report_input(current);
+                //  If state is neutral (or a forced neutral report), issue a stop.
+                if (force_neutral || neutral){
+                    KeyboardInputState neutral_state;
+                    report_input(neutral_state);
 //                    cancel_all_commands();
                     last.clear();
                     last_neutral = true;

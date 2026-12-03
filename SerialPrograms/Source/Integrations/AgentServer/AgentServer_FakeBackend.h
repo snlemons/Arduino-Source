@@ -32,6 +32,7 @@
 #include "Common/Cpp/Options/StringOption.h"
 #include "Common/Cpp/Options/TimeDurationOption.h"
 #include "CommonFramework/ImageTypes/ImageRGB32.h"
+#include "ControllerInput/ControllerInput.h"
 #include "Integrations/ProgramTrackerInterfaces.h"
 #include "VideoGames/PokemonLZA/Resources/PokemonLZA_TravelSpotNames.h"
 #include "AgentServer_Backend.h"
@@ -500,7 +501,11 @@ public:
     }
 
     //  The user's keyboard or gamepad input, as ProgramBackend hears it
-    //  (its user_input_observer()).
+    //  (its user_input_observer()). Tests can also route a ControllerInputSource
+    //  through this observer without starting a UI or OS input tracker.
+    ControllerInputListener& user_input_observer() noexcept{
+        return m_user_input_observer;
+    }
     void user_input(bool neutral){
         m_input_control.on_user_input(neutral);
     }
@@ -547,6 +552,17 @@ private:
     std::vector<FakePress> m_presses;
     std::vector<FakeTextRead> m_text_reads;
     AgentInputControl m_input_control{m_state_changes};
+    class UserInputObserver : public ControllerInputListener{
+    public:
+        explicit UserInputObserver(AgentInputControl& control)
+            : m_control(control)
+        {}
+        virtual void run_controller_input(ControllerInputState& state) override{
+            m_control.on_user_input(state.is_neutral());
+        }
+    private:
+        AgentInputControl& m_control;
+    } m_user_input_observer{m_input_control};
     std::map<std::string, std::string> m_output_files;    //  read_output_file()'s files, by name
 };
 

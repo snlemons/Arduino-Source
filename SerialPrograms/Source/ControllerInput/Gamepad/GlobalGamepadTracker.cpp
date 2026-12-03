@@ -100,13 +100,26 @@ void GamepadTracker::thread_loop(){
         if (pad){
             current = read_gamepad(pad);
         }
-        if (m_reset.exchange(false, std::memory_order_acq_rel)){
+        bool force_neutral = m_reset.exchange(false, std::memory_order_acq_rel);
+        if (force_neutral){
             gate.reset();
         }
         //  Require release after focus/console changes or automation. A held
         //  button must never leak to the newly selected console.
         gate.filter(current, has_listeners());
-        if (current != last || (!current.is_neutral() && now >= refresh)){
+        if (force_neutral){
+            //  Part B: clear_state() forces exactly one neutral report so
+            //  observers always see a clear, even when the last state was
+            //  already neutral.
+            GamepadInputState neutral_state;
+            try{
+                report_input(neutral_state);
+            }catch (Exception& error){
+                error.log(global_logger_tagged());
+            }
+            last = neutral_state;
+            refresh = now + std::chrono::seconds(1);
+        }else if (current != last || (!current.is_neutral() && now >= refresh)){
             try{
                 report_input(current);
             }catch (Exception& error){

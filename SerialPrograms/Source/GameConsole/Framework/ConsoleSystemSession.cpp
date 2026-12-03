@@ -218,12 +218,17 @@ void ConsoleSystemSession::on_focus_out(){
             return;
         }
         m_focused = false;
+
+        //  Focus-out always clears the global input trackers and removes this
+        //  session as a listener, even when the controllers are locked: the
+        //  agent's "user is holding" flag must not stick after Alt-Tab, and a
+        //  locked console must still drop the global input listeners.
+        global_input_clear_state();
+        global_input_remove_listener(*this);
+
         if (!m_lock_controllers_reason.empty() && !allow_commands_while_locked()){
             return;
         }
-
-        global_input_clear_state();
-        global_input_remove_listener(*this);
 
         for (ControllerEntry& controller : m_controllers){
             std::string error = controller.session.try_run<AbstractController>([](AbstractController& controller){

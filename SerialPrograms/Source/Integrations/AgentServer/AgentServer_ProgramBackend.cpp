@@ -8,19 +8,25 @@
 #include <chrono>
 #include <functional>
 #include <map>
+#include <string>
+#include <vector>
 #include "Common/Cpp/Exceptions.h"
 #include "Common/Cpp/Logging/GlobalLogger.h"
 #include "Common/Cpp/Logging/LastLogTracker.h"
 #include "CommonFramework/ImageTypes/ImageRGB32.h"
+#include "CommonFramework/Logging/Logger.h"
 #include "Common/Cpp/Filesystem/FileIO.h"
 #include "Common/Cpp/Filesystem/Filesystem.h"
 #include "CommonFramework/Panels/OptionsPanel.h"
 #include "CommonFramework/VideoPipeline/VideoFeed.h"
 #include "CommonTools/OCR/OCR_Routines.h"
+#include "ControllerInput/Keyboard/KeyboardInput_KeyMappings.h"
 #include "ControllerInput/Keyboard/KeyboardInput_State.h"
+#include "ControllerInput/Gamepad/GamepadInput_State.h"
 #include "Controllers/Controller.h"
 #include "Controllers/ControllerSession.h"
 #include "Integrations/ProgramTracker.h"
+#include "NintendoSwitch/Controllers/NintendoSwitch_ControllerButtons.h"
 #include "NintendoSwitch/Controllers/Procon/NintendoSwitch_ProController.h"
 #include "AllPanelLists.h"
 #include "AgentServer_ProgramBackend.h"
@@ -78,6 +84,36 @@ bool keyboard_state_has_controller_key(const KeyboardInputState& state){
     }
     return false;
 }
+
+//  The held keyboard keys, as HID names joined with ", ". Empty if none.
+std::string keyboard_held_names(const KeyboardInputState& state){
+    std::string names;
+    const std::map<KeyboardKey, std::string>& key_names = KEYBOARDKEY_TO_STRING();
+    for (KeyboardKey key : state.keys()){
+        auto iter = key_names.find(key);
+        if (iter != key_names.end()){
+            if (!names.empty()){
+                names += ", ";
+            }
+            names += iter->second;
+        }else{
+            if (!names.empty()){
+                names += ", ";
+            }
+            names += "key " + std::to_string(static_cast<int>(key));
+        }
+    }
+    return names;
+}
+
+//  The held gamepad buttons, as button names. Empty if none.
+std::string gamepad_held_names(const GamepadInputState& state){
+    if (state.controller_state.buttons == NintendoSwitch::BUTTON_NONE){
+        return "";
+    }
+    return button_to_string(state.controller_state.buttons);
+}
+
 
 std::vector<AgentProgramInfo> read_program_lists(){
     std::vector<AgentProgramInfo> ret;
@@ -427,25 +463,52 @@ AgentInputControl& ProgramBackend::input_control(){
 
 void ProgramBackend::UserInputObserver::run_controller_input(ControllerInputState& state){
     const KeyboardInputState* keyboard = dynamic_cast<const KeyboardInputState*>(&state);
+    bool holding = false;
+    AgentInputSource source = AgentInputSource::UNKNOWN;
+    std::string held_names;
     if (keyboard != nullptr){
+        source = AgentInputSource::KEYBOARD;
+        held_names = keyboard_held_names(*keyboard);
         if (keyboard_state_has_controller_key(*keyboard)){
             //  A real controller key is held: the user is using the
             //  controller.
+            holding = true;
             m_control.on_user_input(false);
         }else if (!keyboard->keys().empty()){
             //  Only window-switch modifiers (Alt, Ctrl, Win) are held: the
             //  user is switching windows, not using the controller. Clear
             //  the holding state without starting the USER_CONTROL_TIMEOUT
             //  window.
+            holding = false;
             m_control.clear_user_holding();
         }else{
             //  All keys released: the user let go.
+            holding = false;
             m_control.on_user_input(true);
         }
-        return;
+    }else{
+        //  Not a keyboard state (gamepad, etc.): use the default logic.
+        source = AgentInputSource::GAMEPAD;
+        const GamepadInputState* gamepad = dynamic_cast<const GamepadInputState*>(&state);
+        if (gamepad != nullptr){
+            held_names = gamepad_held_names(*gamepad);
+        }
+        holding = !state.is_neutral();
+        m_control.on_user_input(state.is_neutral());
     }
-    //  Not a keyboard state (gamepad, etc.): use the default logic.
-    m_control.on_user_input(state.is_neutral());
+
+    //  Part E: log the holding transition (start/end) at DEBUG level, with
+    //  the source and held key/button names. No secrets are included.
+    if (holding != m_was_holding){
+        std::string message = holding
+            ? "User input holding started (source=" + agent_input_source_name(source) + ")"
+            : "User input holding ended (source=" + agent_input_source_name(source) + ")";
+        if (!held_names.empty()){
+            message += ", held=" + held_names;
+        }
+        global_logger_tagged().log(message, LogLevel::Debug);
+        m_was_holding = holding;
+    }
 }
 
 
