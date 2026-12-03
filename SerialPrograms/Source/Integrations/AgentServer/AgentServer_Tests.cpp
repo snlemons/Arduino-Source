@@ -2400,9 +2400,9 @@ void test_console_tools_production_backend(Logger& logger, ThreadPool& thread_po
             test_check(error.empty(), "run_on_console failed: " + error);
         });
         test_check(poll_until([&]{ return running.load(); }), "The run_on_console() call didn't begin.");
-        WallClock start = current_time();
+        WallClock start_time = current_time();
         console.reset();
-        double removing = seconds_since(start);
+        double removing = seconds_since(start_time);
         test_check(returned, "The console was removed while a run_on_console() call was still using it.");
         run.wait_and_rethrow_exceptions();
         test_check(saw_cancel && removing < 5, "Removing the console didn't cancel the call: " + std::to_string(removing) + " s");
