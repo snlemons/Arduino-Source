@@ -1264,6 +1264,23 @@ void test_set_options_invalid(Logger& logger, ThreadPool& thread_pool){
         "set_options changed nothing: with options 'PERIODIC_SAVE', 'WALK_FORWARD_DURATION' changed, the options are invalid: "
     );
     test_check(get_options_of(client, BENCH_SIT) == default_fake_options(), "A rejected update changed the options.");
+
+    //  A per-value error and a validity error in one update: both are
+    //  listed, one per bad field, and nothing changes (issue #30).
+    set_options_fails(
+        client,
+        {
+            {"WALK_FORWARD_DURATION", "soon"},
+            {"PERIODIC_SAVE", -5},
+        },
+        {
+            "set_options changed nothing (2 problems):",
+            "option 'PERIODIC_SAVE'",
+            "the options are invalid",
+            "WALK_FORWARD_DURATION",
+        }
+    );
+    test_check(get_options_of(client, BENCH_SIT) == default_fake_options(), "A rejected update changed the options.");
 }
 
 
