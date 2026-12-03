@@ -187,7 +187,7 @@ public:
     //  Any thread; never waits on the agent (only a short, non-blocking
     //  notify): the user's controls (keyboard or gamepad) changed; they hold
     //  nothing if "neutral". Ends the claims.
-    void on_user_input(bool neutral, AgentInputSource source = AgentInputSource::UNKNOWN);
+    void on_user_input(bool neutral);
 
     //  Any thread; never waits on the agent: the user's controls changed to
     //  holding only window-switch modifiers (Alt, Ctrl, Win), not a real

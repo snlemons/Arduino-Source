@@ -473,7 +473,7 @@ void ProgramBackend::UserInputObserver::run_controller_input(ControllerInputStat
             //  A real controller key is held: the user is using the
             //  controller.
             holding = true;
-            m_control.on_user_input(false, source);
+            m_control.on_user_input(false);
         }else if (!keyboard->keys().empty()){
             //  Only window-switch modifiers (Alt, Ctrl, Win) are held: the
             //  user is switching windows, not using the controller. Clear
@@ -484,7 +484,7 @@ void ProgramBackend::UserInputObserver::run_controller_input(ControllerInputStat
         }else{
             //  All keys released: the user let go.
             holding = false;
-            m_control.on_user_input(true, source);
+            m_control.on_user_input(true);
         }
     }else{
         //  Not a keyboard state (gamepad, etc.): use the default logic.
@@ -494,7 +494,7 @@ void ProgramBackend::UserInputObserver::run_controller_input(ControllerInputStat
             held_names = gamepad_held_names(*gamepad);
         }
         holding = !state.is_neutral();
-        m_control.on_user_input(state.is_neutral(), source);
+        m_control.on_user_input(state.is_neutral());
     }
 
     //  Part E: log the holding transition (start/end) at DEBUG level, with

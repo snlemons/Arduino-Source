@@ -138,7 +138,7 @@ void AgentInputControl::on_program_state_changed(){
     }
 }
 
-void AgentInputControl::on_user_input(bool neutral, AgentInputSource source){
+void AgentInputControl::on_user_input(bool neutral){
     m_user_holding.store(!neutral);
     m_last_user_input.store(Clock::now().time_since_epoch().count());
     m_user_inputs.fetch_add(1);
