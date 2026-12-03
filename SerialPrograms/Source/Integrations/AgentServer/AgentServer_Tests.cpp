@@ -2374,11 +2374,11 @@ void test_console_tools_production_backend(Logger& logger, ThreadPool& thread_po
         call_fails(client, "press_buttons", {{"buttons", "A"}}, "the user has taken control of the controller");
         test_check(call_ok(client, "switch_status")["user_has_control"] == true, "switch_status doesn't show the user's control.");
     }
-    const std::string logs = call_ok(client, "get_logs", {{"count", 500}})["lines"].dump();
+    const std::string log_text = call_ok(client, "get_logs", {{"count", 500}})["lines"].dump();
     const std::string start = "User input holding started (source=keyboard), held=KEY_A";
     const std::string end = "User input holding ended (source=keyboard)";
-    test_check(logs.find(start) != std::string::npos, "The holding-state start log was not logged: " + logs);
-    test_check(logs.find(end) != std::string::npos, "The holding-state release log was not logged: " + logs);
+    test_check(log_text.find(start) != std::string::npos, "The holding-state start log was not logged: " + log_text);
+    test_check(log_text.find(end) != std::string::npos, "The holding-state release log was not logged: " + log_text);
     {
         //  Removing a console (its panel closing, or a multi-console program
         //  changing its number of consoles) cancels a run_on_console() call
