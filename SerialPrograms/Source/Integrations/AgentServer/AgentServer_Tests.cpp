@@ -2428,7 +2428,7 @@ void test_console_tools_production_backend(Logger& logger, ThreadPool& thread_po
 std::vector<std::optional<Pokemon::CollectedPokemonInfo>> test_catalogue_pokemon(){
     using Pokemon::CollectedPokemonInfo;
     using Pokemon::PokemonType;
-    std::vector<std::optional<CollectedPokemonInfo>> slots(2 * Pokemon::BOX_ROWS * Pokemon::BOX_COLS);
+    std::vector<std::optional<CollectedPokemonInfo>> poke_slots(2 * Pokemon::BOX_ROWS * Pokemon::BOX_COLS);
     auto pokemon = [](uint16_t dex, std::string slug, bool shiny, bool alpha, PokemonType primary, PokemonType secondary){
         return CollectedPokemonInfo{
             .preferences = nullptr,
@@ -2440,13 +2440,13 @@ std::vector<std::optional<Pokemon::CollectedPokemonInfo>> test_catalogue_pokemon
             .secondary_type = secondary,
         };
     };
-    slots[0] = pokemon(1, "chikorita", false, false, PokemonType::GRASS, PokemonType::NONE);
-    slots[1] = pokemon(4, "tepig", true, false, PokemonType::FIRE, PokemonType::NONE);
-    slots[3] = pokemon(26, "pikachu", false, true, PokemonType::ELECTRIC, PokemonType::NONE);
-    slots[7] = pokemon(154, "garchomp", true, true, PokemonType::DRAGON, PokemonType::GROUND);
-    slots[30] = pokemon(85, "flabebe", false, false, PokemonType::FAIRY, PokemonType::NONE);
-    slots[59] = pokemon(13, "fletchling", true, false, PokemonType::NORMAL, PokemonType::FLYING);
-    return slots;
+    poke_slots[0] = pokemon(1, "chikorita", false, false, PokemonType::GRASS, PokemonType::NONE);
+    poke_slots[1] = pokemon(4, "tepig", true, false, PokemonType::FIRE, PokemonType::NONE);
+    poke_slots[3] = pokemon(26, "pikachu", false, true, PokemonType::ELECTRIC, PokemonType::NONE);
+    poke_slots[7] = pokemon(154, "garchomp", true, true, PokemonType::DRAGON, PokemonType::GROUND);
+    poke_slots[30] = pokemon(85, "flabebe", false, false, PokemonType::FAIRY, PokemonType::NONE);
+    poke_slots[59] = pokemon(13, "fletchling", true, false, PokemonType::NORMAL, PokemonType::FLYING);
+    return poke_slots;
 }
 
 json expected_test_catalogue(const std::string& file_name){
