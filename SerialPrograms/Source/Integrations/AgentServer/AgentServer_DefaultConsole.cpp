@@ -117,6 +117,34 @@ bool read_video(const JsonValue& console_setup, std::string& source_type, std::s
 }
 
 
+//  Audio {InputSourceType, <input source type>: <device or file>}.
+bool read_audio(const JsonValue& console_setup, std::string& source_type, std::string& source_name){
+    const JsonObject* obj = console_setup.to_object();
+    if (obj == nullptr){
+        return false;
+    }
+    const JsonValue* audio = obj->get_value("Audio");
+    if (audio == nullptr){
+        return false;
+    }
+    const JsonObject* audio_obj = audio->to_object();
+    if (audio_obj == nullptr){
+        return false;
+    }
+    const std::string* type = audio_obj->get_string("InputSourceType");
+    if (type == nullptr || *type == "InputSource_None"){
+        return false;
+    }
+    const JsonValue* entry = audio_obj->get_value(*type);
+    if (entry == nullptr || device_entry_is_empty(*entry)){
+        return false;
+    }
+    source_type = *type;
+    source_name = device_entry_label(*entry);
+    return true;
+}
+
+
 }
 
 
@@ -127,6 +155,10 @@ bool console_controller_is_set(const JsonValue& console_setup){
 bool console_video_is_set(const JsonValue& console_setup){
     std::string source_type, source_name;
     return read_video(console_setup, source_type, source_name);
+}
+bool console_audio_is_set(const JsonValue& console_setup){
+    std::string source_type, source_name;
+    return read_audio(console_setup, source_type, source_name);
 }
 
 
@@ -142,6 +174,9 @@ JsonObject console_setup_devices(const JsonValue& console_setup){
     }
     if (console_video_is_set(console_setup)){
         devices["Video"] = obj->get_value("Video")->clone();
+    }
+    if (console_audio_is_set(console_setup)){
+        devices["Audio"] = obj->get_value("Audio")->clone();
     }
 
     return devices;
@@ -161,18 +196,35 @@ JsonObject missing_console_devices(const JsonValue& current, const JsonValue& de
     if (!console_video_is_set(current) && console_video_is_set(default_console)){
         devices["Video"] = defaults->get_value("Video")->clone();
     }
+    if (!console_audio_is_set(current) && console_audio_is_set(default_console)){
+        devices["Audio"] = defaults->get_value("Audio")->clone();
+    }
 
     return devices;
+}
+
+
+//  The words the settings line uses for an audio source type; the raw enum names read poorly there.
+std::string audio_source_label(const std::string& source_type){
+    if (source_type == "InputSource_Device"){
+        return "device";
+    }
+    if (source_type == "InputSource_File"){
+        return "file";
+    }
+    return source_type;
 }
 
 
 std::string describe_default_console(const JsonValue& default_console){
     std::string controller_interface, controller_name;
     std::string video_type, video_name;
+    std::string audio_type, audio_name;
 
     bool has_controller = read_controller(default_console, controller_interface, controller_name);
     bool has_video = read_video(default_console, video_type, video_name);
-    if (!has_controller && !has_video){
+    bool has_audio = read_audio(default_console, audio_type, audio_name);
+    if (!has_controller && !has_video && !has_audio){
         return "Default console: none";
     }
 
@@ -187,6 +239,12 @@ std::string describe_default_console(const JsonValue& default_console){
         line += "capture card " + video_type + " (" + video_name + ")";
     }else{
         line += "no capture card";
+    }
+    line += ", ";
+    if (has_audio){
+        line += "audio " + audio_source_label(audio_type) + " (" + audio_name + ")";
+    }else{
+        line += "no audio";
     }
     return line;
 }

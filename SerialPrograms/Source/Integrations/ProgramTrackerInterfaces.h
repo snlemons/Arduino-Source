@@ -106,7 +106,7 @@ public:
     virtual std::string set_options(const JsonObject& changes, std::vector<std::string>& errors) = 0;
 
     //  GUI thread only, where the program can't be closed meanwhile. Gives the
-    //  program the controller and capture card it hasn't chosen, from
+    //  program the controller, capture card and audio input it hasn't chosen, from
     //  "default_console": a ConsoleSetup JSON of the user's default console in
     //  Global Settings' Agent API group. A device already chosen is left
     //  alone, and the choice sticks as if the user had made it. Called when

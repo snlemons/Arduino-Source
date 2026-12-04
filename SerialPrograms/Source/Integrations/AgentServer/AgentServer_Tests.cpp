@@ -130,39 +130,59 @@ void test_program_finished_exception_message(Logger&, ThreadPool&){
 void test_default_console_devices(Logger&, ThreadPool&){
     JsonValue chosen = parse_json(
         "{\"Video\": {\"SourceType\": \"Camera\", \"Camera\": \"Live Gamer Ultra-Video\"},"
-        " \"Audio\": {\"Input\": \"Default\"},"
+        " \"Audio\": {\"InputSourceType\": \"InputSource_Device\", \"InputSource_Device\": \"Speakers (Realtek)\","
+        "  \"OutputDevice\": \"Default\", \"Volume\": 0.8},"
         " \"Overlay\": {},"
         " \"Controller\": {\"EnableInput\": true, \"Interface\": \"Serial: PABotBase2\", \"Serial: PABotBase2\": \"COM8\"}}"
     );
     test_check(console_controller_is_set(chosen), "A controller with an interface and a port should be set.");
     test_check(console_video_is_set(chosen), "A camera with a device name should be set.");
+    test_check(console_audio_is_set(chosen), "An audio input with a device name should be set.");
 
     JsonObject devices = console_setup_devices(chosen);
-    test_check(devices.size() == 2, "Only the controller and the video device should be carried over.");
+    test_check(devices.size() == 3, "Only the controller, the video and the audio device should be carried over.");
     test_check(devices.get_value("Controller") != nullptr, "The controller was not carried over.");
     test_check(devices.get_value("Video") != nullptr, "The capture card was not carried over.");
+    test_check(devices.get_value("Audio") != nullptr, "The audio input was not carried over.");
+    test_check(devices.get_value("Overlay") == nullptr, "The overlay should never be carried over.");
 
-    //  Nothing chosen: the controller entry is empty and the video source is None.
+    //  Audio from a file also counts as chosen.
+    JsonValue audio_file = parse_json(
+        "{\"Audio\": {\"InputSourceType\": \"InputSource_File\", \"InputSource_File\": \"C:/bgm.wav\"}}"
+    );
+    test_check(console_audio_is_set(audio_file), "An audio input from a file should be set.");
+
+    //  Nothing chosen: the controller entry is empty, the video source is None and the audio source is None.
     JsonValue unchosen = parse_json(
         "{\"Video\": {\"SourceType\": \"None\"},"
+        " \"Audio\": {\"InputSourceType\": \"InputSource_None\"},"
         " \"Controller\": {\"EnableInput\": true, \"Interface\": \"Serial: PABotBase2\", \"Serial: PABotBase2\": \"\"}}"
     );
     test_check(!console_controller_is_set(unchosen), "An empty device entry is not a chosen controller.");
     test_check(!console_video_is_set(unchosen), "Source type None is not a chosen capture card.");
+    test_check(!console_audio_is_set(unchosen), "Input source None is not a chosen audio input.");
     test_check(console_setup_devices(unchosen).size() == 0, "An unchosen setup has no devices to carry over.");
+
+    //  A source type named but with no device named is not chosen either.
+    JsonValue audio_empty = parse_json(
+        "{\"Audio\": {\"InputSourceType\": \"InputSource_Device\", \"InputSource_Device\": \"\"}}"
+    );
+    test_check(!console_audio_is_set(audio_empty), "A named-but-empty audio device is not chosen.");
 
     //  No keys at all.
     test_check(!console_controller_is_set(JsonValue()), "An empty JSON value has no controller.");
     test_check(!console_video_is_set(parse_json("{}")), "An empty object has no capture card.");
+    test_check(!console_audio_is_set(parse_json("{}")), "An empty object has no audio input.");
 }
 
-
 //  The line the settings page shows for the stored default console.
+//  Each of the three devices is named when set, and the ones that are not set are named as missing.
 void test_default_console_line(Logger&, ThreadPool&){
     test_check(describe_default_console(JsonValue()) == "Default console: none", "An empty default should read as none.");
     test_check(
         describe_default_console(parse_json(
             "{\"Video\": {\"SourceType\": \"None\"},"
+            " \"Audio\": {\"InputSourceType\": \"InputSource_None\"},"
             " \"Controller\": {\"Interface\": \"Serial: PABotBase2\", \"Serial: PABotBase2\": \"\"}}"
         )) == "Default console: none",
         "An unchosen default should read as none."
@@ -170,68 +190,141 @@ void test_default_console_line(Logger&, ThreadPool&){
 
     JsonValue chosen = parse_json(
         "{\"Video\": {\"SourceType\": \"Camera\", \"Camera\": \"Live Gamer Ultra-Video\"},"
+        " \"Audio\": {\"InputSourceType\": \"InputSource_Device\", \"InputSource_Device\": \"Speakers (Realtek)\","
+        "  \"OutputDevice\": \"Default\", \"Volume\": 0.8},"
         " \"Controller\": {\"EnableInput\": true, \"Interface\": \"Serial: PABotBase2\", \"Serial: PABotBase2\": \"COM8\"}}"
     );
     test_check(
         describe_default_console(chosen)
-            == "Default console: controller Serial: PABotBase2 (COM8), capture card Camera (Live Gamer Ultra-Video)",
-        "Both devices should be named."
+            == "Default console: controller Serial: PABotBase2 (COM8), capture card Camera (Live Gamer Ultra-Video), audio device (Speakers (Realtek))",
+        "All three devices should be named."
     );
 
     JsonValue controller_only = parse_json(
         "{\"Controller\": {\"Interface\": \"Serial: PABotBase2\", \"Serial: PABotBase2\": \"COM8\"}}"
     );
     test_check(
-        describe_default_console(controller_only) == "Default console: controller Serial: PABotBase2 (COM8), no capture card",
-        "A capture card that is not set should be named as missing."
+        describe_default_console(controller_only) == "Default console: controller Serial: PABotBase2 (COM8), no capture card, no audio",
+        "A capture card and audio that are not set should be named as missing."
     );
 
     JsonValue video_only = parse_json(
         "{\"Video\": {\"SourceType\": \"Camera\", \"Camera\": \"Live Gamer Ultra-Video\"}}"
     );
     test_check(
-        describe_default_console(video_only) == "Default console: no controller, capture card Camera (Live Gamer Ultra-Video)",
-        "A controller that is not set should be named as missing."
+        describe_default_console(video_only) == "Default console: no controller, capture card Camera (Live Gamer Ultra-Video), no audio",
+        "A controller and audio that are not set should be named as missing."
+    );
+
+    //  Audio from a file is named as a file, an audio device as a device.
+    JsonValue audio_file_only = parse_json(
+        "{\"Audio\": {\"InputSourceType\": \"InputSource_File\", \"InputSource_File\": \"C:/bgm.wav\"}}"
+    );
+    test_check(
+        describe_default_console(audio_file_only) == "Default console: no controller, no capture card, audio file (C:/bgm.wav)",
+        "An audio file should be named as a file."
+    );
+
+    JsonValue audio_device_only = parse_json(
+        "{\"Audio\": {\"InputSourceType\": \"InputSource_Device\", \"InputSource_Device\": \"Speakers (Realtek)\","
+        "  \"OutputDevice\": \"Default\", \"Volume\": 0.8}}"
+    );
+    test_check(
+        describe_default_console(audio_device_only) == "Default console: no controller, no capture card, audio device (Speakers (Realtek))",
+        "An audio device should be named as a device."
     );
 }
-
 
 //  Filling a program's console setup from the stored default console.
 void test_default_console_fill(Logger&, ThreadPool&){
     JsonValue chosen = parse_json(
         "{\"Video\": {\"SourceType\": \"Camera\", \"Camera\": \"camera-1\"},"
+        " \"Audio\": {\"InputSourceType\": \"InputSource_Device\", \"InputSource_Device\": \"Speakers (Realtek)\","
+        "  \"OutputDevice\": \"Default\", \"Volume\": 0.8},"
         " \"Controller\": {\"Interface\": \"Serial: PABotBase2\", \"Serial: PABotBase2\": \"COM3\"}}"
     );
 
-    JsonObject both = missing_console_devices(parse_json("{}"), chosen);
+    JsonObject all = missing_console_devices(parse_json("{}"), chosen);
     test_check(
-        both.size() == 2 && both.get_value("Controller") != nullptr && both.get_value("Video") != nullptr,
-        "A program with no devices chosen should get both from the default."
+        all.size() == 3 && all.get_value("Controller") != nullptr && all.get_value("Video") != nullptr && all.get_value("Audio") != nullptr,
+        "A program with no devices chosen should get all three from the default."
     );
 
     JsonValue program_video = parse_json("{\"Video\": {\"SourceType\": \"Camera\", \"Camera\": \"camera-2\"}}");
-    JsonObject controller_only = missing_console_devices(program_video, chosen);
+    JsonObject controller_and_audio = missing_console_devices(program_video, chosen);
     test_check(
-        controller_only.size() == 1 && controller_only.get_value("Controller") != nullptr,
-        "A program that chose a capture card should only get the default's controller."
+        controller_and_audio.size() == 2 && controller_and_audio.get_value("Controller") != nullptr && controller_and_audio.get_value("Audio") != nullptr,
+        "A program that chose a capture card should only get the default's controller and audio."
     );
 
     JsonValue program_controller = parse_json(
         "{\"Controller\": {\"Interface\": \"Serial: PABotBase\", \"Serial: PABotBase\": \"COM1\"}}"
     );
-    JsonObject video_only = missing_console_devices(program_controller, chosen);
+    JsonObject video_and_audio = missing_console_devices(program_controller, chosen);
     test_check(
-        video_only.size() == 1 && video_only.get_value("Video") != nullptr,
-        "A program that chose a controller should only get the default's capture card."
+        video_and_audio.size() == 2 && video_and_audio.get_value("Video") != nullptr && video_and_audio.get_value("Audio") != nullptr,
+        "A program that chose a controller should only get the default's capture card and audio."
     );
 
-    JsonValue program_both = parse_json(
+    //  A program with its own audio input is left alone, whether device or file.
+    JsonValue program_audio_device = parse_json(
+        "{\"Audio\": {\"InputSourceType\": \"InputSource_Device\", \"InputSource_Device\": \"Headset\"}}"
+    );
+    JsonObject controller_and_video = missing_console_devices(program_audio_device, chosen);
+    test_check(
+        controller_and_video.size() == 2 && controller_and_video.get_value("Controller") != nullptr && controller_and_video.get_value("Video") != nullptr,
+        "A program that chose its own audio should only get the default's controller and capture card."
+    );
+    test_check(
+        missing_console_devices(program_audio_device, chosen).get_value("Audio") == nullptr,
+        "A program that chose its own audio should keep it."
+    );
+
+    JsonValue program_audio_file = parse_json(
+        "{\"Audio\": {\"InputSourceType\": \"InputSource_File\", \"InputSource_File\": \"C:/own.wav\"}}"
+    );
+    test_check(
+        missing_console_devices(program_audio_file, chosen).get_value("Audio") == nullptr,
+        "A program that chose its own audio file should keep it."
+    );
+
+    //  An explicit "none" audio input is still unset, so it is filled.
+    JsonValue program_audio_none = parse_json(
         "{\"Video\": {\"SourceType\": \"Camera\", \"Camera\": \"camera-2\"},"
+        " \"Controller\": {\"Interface\": \"Serial: PABotBase\", \"Serial: PABotBase\": \"COM1\"},"
+        " \"Audio\": {\"InputSourceType\": \"InputSource_None\"}}"
+    );
+    test_check(
+        missing_console_devices(program_audio_none, chosen).get_value("Audio") != nullptr,
+        "A program with no audio input should get the default's audio."
+    );
+
+    //  When a program already has two of the three, the default supplies exactly one.
+    JsonValue program_video_and_audio = parse_json(
+        "{\"Video\": {\"SourceType\": \"Camera\", \"Camera\": \"camera-2\"},"
+        " \"Audio\": {\"InputSourceType\": \"InputSource_Device\", \"InputSource_Device\": \"Headset\"}}"
+    );
+    test_check(
+        missing_console_devices(program_video_and_audio, chosen).size() == 1 && missing_console_devices(program_video_and_audio, chosen).get_value("Controller") != nullptr,
+        "A program with its own capture card and audio should only get the default's controller."
+    );
+    JsonValue program_audio_and_controller = parse_json(
+        "{\"Audio\": {\"InputSourceType\": \"InputSource_Device\", \"InputSource_Device\": \"Headset\"},"
         " \"Controller\": {\"Interface\": \"Serial: PABotBase\", \"Serial: PABotBase\": \"COM1\"}}"
     );
     test_check(
-        missing_console_devices(program_both, chosen).empty(),
-        "A program with both devices chosen should be left alone."
+        missing_console_devices(program_audio_and_controller, chosen).size() == 1 && missing_console_devices(program_audio_and_controller, chosen).get_value("Video") != nullptr,
+        "A program with its own audio and controller should only get the default's capture card."
+    );
+
+    JsonValue program_all = parse_json(
+        "{\"Video\": {\"SourceType\": \"Camera\", \"Camera\": \"camera-2\"},"
+        " \"Audio\": {\"InputSourceType\": \"InputSource_Device\", \"InputSource_Device\": \"Headset\"},"
+        " \"Controller\": {\"Interface\": \"Serial: PABotBase\", \"Serial: PABotBase\": \"COM1\"}}"
+    );
+    test_check(
+        missing_console_devices(program_all, chosen).empty(),
+        "A program with all devices chosen should be left alone."
     );
 
     test_check(
@@ -240,9 +333,17 @@ void test_default_console_fill(Logger&, ThreadPool&){
     );
     test_check(
         missing_console_devices(parse_json("{}"), parse_json(
-            "{\"Video\": {\"SourceType\": \"None\"}, \"Controller\": {}}"
+            "{\"Video\": {\"SourceType\": \"None\"}, \"Audio\": {\"InputSourceType\": \"InputSource_None\"}, \"Controller\": {}}"
         )).empty(),
         "A default with no devices chosen should change nothing."
+    );
+
+    //  The default's whole audio object is copied, so its other fields come along.
+    const JsonValue* audio_value = all.get_value("Audio");
+    const JsonObject* audio_obj = audio_value != nullptr ? audio_value->to_object() : nullptr;
+    test_check(
+        audio_obj != nullptr && audio_obj->get_string("OutputDevice") != nullptr,
+        "The default's whole audio object should be copied, not just its device name."
     );
 }
 

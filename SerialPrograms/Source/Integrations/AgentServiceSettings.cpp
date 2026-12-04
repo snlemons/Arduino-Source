@@ -45,8 +45,8 @@ public:
         m_widget = std::make_unique<GameConsole::ConsoleSystemWidget>(*this, m_system);
         layout->addWidget(m_widget.get());
         QLabel* note = new QLabel(
-            "Only the controller and the capture card chosen here are remembered. "
-            "Audio and overlay settings are per-program.",
+            "Only the controller, the capture card and the audio input chosen here are remembered. "
+            "Overlay settings are per-program.",
             this
         );
         note->setWordWrap(true);
@@ -58,7 +58,7 @@ public:
         connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     }
 
-    //  The controller and the capture card that are chosen, and nothing else.
+    //  The controller, the capture card and the audio input that are chosen, and nothing else.
     JsonObject chosen_devices() const{
         return AgentServer::console_setup_devices(m_system_option.to_json());
     }
@@ -123,8 +123,8 @@ AgentServiceSettingsOption::AgentServiceSettingsOption()
     )
     , default_console_text("Default console: none")
     , set_default_console(
-        "<b>Default Console:</b><br>The controller and capture card to fill into a program "
-        "that has neither chosen. A program's own choices are never changed. "
+        "<b>Default Console:</b><br>The controller, the capture card and the audio input to fill into a program "
+        "that has them unchosen. A program's own choices are never changed. "
         "Agents cannot see or change this.",
         "Set Default Console..."
     )
