@@ -96,7 +96,7 @@ public:
     std::string open_program(
         const std::string& identifier,
         std::chrono::milliseconds timeout,
-        const JsonValue& default_console = JsonValue()
+        const JsonValue& default_console
     );
 
     //  The open program's identifier and options (TrackableProgram::current_options()),
