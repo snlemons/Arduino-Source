@@ -5,6 +5,7 @@
  */
 
 #include <exception>
+#include <memory>
 #include "Common/Cpp/CancellableScope.h"
 #include "Common/Cpp/Exceptions.h"
 #include "Common/Cpp/Json/JsonObject.h"
@@ -332,6 +333,8 @@ std::string ProgramTracker::wait_for_open_program(
     std::chrono::milliseconds timeout,
     const JsonValue& default_console
 ){
+    //  JsonValue can't be copied, and the GUI task may outlive this call.
+    std::shared_ptr<const JsonValue> console = std::make_shared<const JsonValue>(default_console.clone());
     GuiTaskText text{
         .function = "open_program",
         .cant = "programs can't be opened",
@@ -344,7 +347,7 @@ std::string ProgramTracker::wait_for_open_program(
         [this]{
             return first_program_busy_error();
         },
-        [this, identifier, default_console](TrackableProgramList& program_list){
+        [this, identifier, console](TrackableProgramList& program_list){
             {
                 std::lock_guard<Mutex> lg(m_lock);
                 std::string error = first_program_busy_error();
@@ -356,7 +359,7 @@ std::string ProgramTracker::wait_for_open_program(
             //  programs.
             std::string error = program_list.open_program(identifier);
             if (error.empty()){
-                fill_open_console(default_console);
+                fill_open_console(*console);
             }
             return error;
         },
