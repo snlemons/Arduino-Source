@@ -156,7 +156,7 @@ void test_default_console_devices(Logger&, ThreadPool&){
     JsonValue unchosen = parse_json(
         "{\"Video\": {\"SourceType\": \"None\"},"
         " \"Audio\": {\"InputSourceType\": \"InputSource_None\"},"
-        " \"Controller\": {\"EnableInput\": true, \"Interface\": \"Serial: PABotBase2\", \"Serial: PABotBase2\": \""}}"
+        " \"Controller\": {\"EnableInput\": true, \"Interface\": \"Serial: PABotBase2\", \"Serial: PABotBase2\": \"\"}}"
     );
     test_check(!console_controller_is_set(unchosen), "An empty device entry is not a chosen controller.");
     test_check(!console_video_is_set(unchosen), "Source type None is not a chosen capture card.");
@@ -165,7 +165,7 @@ void test_default_console_devices(Logger&, ThreadPool&){
 
     //  A source type named but with no device named is not chosen either.
     JsonValue audio_empty = parse_json(
-        "{\"Audio\": {\"InputSourceType\": \"InputSource_Device\", \"InputSource_Device\": \""}}"
+        "{\"Audio\": {\"InputSourceType\": \"InputSource_Device\", \"InputSource_Device\": \"\"}}"
     );
     test_check(!console_audio_is_set(audio_empty), "A named-but-empty audio device is not chosen.");
 
@@ -183,7 +183,7 @@ void test_default_console_line(Logger&, ThreadPool&){
         describe_default_console(parse_json(
             "{\"Video\": {\"SourceType\": \"None\"},"
             " \"Audio\": {\"InputSourceType\": \"InputSource_None\"},"
-            " \"Controller\": {\"Interface\": \"Serial: PABotBase2\", \"Serial: PABotBase2\": \""}}"
+            " \"Controller\": {\"Interface\": \"Serial: PABotBase2\", \"Serial: PABotBase2\": \"\"}}"
         )) == "Default console: none",
         "An unchosen default should read as none."
     );
