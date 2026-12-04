@@ -694,14 +694,15 @@ public:
 //  even though it arrives in one piece (the in-progress limit check only
 //  fires while the terminator is still missing).
 //
-//  The 400 is best effort, not a guarantee: about 50 KiB of the request is
-//  still unread in the server's receive queue when the response is written,
-//  and a close with unread receive data may reset the connection - which
-//  discards what the server wrote first (the close contract in
-//  Sockets_Tests.cpp and ServerSocket_WinSocket.cpp promises promptness and
-//  integrity, not delivery). So this asserts what is promised: the handler
-//  is not called, the close is prompt, the server keeps listening, and any
-//  bytes that do arrive are the start of the 400.
+//  The 400 is best effort, not a guarantee: the server rejects once its
+//  buffer passes the size limit, so part of the request can still be unread
+//  in its receive queue when the response is written - and a close with
+//  unread receive data may reset the connection, which discards what the
+//  server wrote first (the close contract in Sockets_Tests.cpp and
+//  ServerSocket_WinSocket.cpp promises promptness and integrity, not
+//  delivery). So this asserts what is promised: the handler is not called,
+//  the connection closes, the server keeps listening, and any bytes that do
+//  arrive are the start of the 400.
 class Test_Http2_HeadersTooLarge : public TestHttpServer{
 public:
     using TestHttpServer::TestHttpServer;
