@@ -17,6 +17,7 @@
 #include "CommonFramework/Logging/Logger.h"
 #include "Common/Cpp/Filesystem/FileIO.h"
 #include "Common/Cpp/Filesystem/Filesystem.h"
+#include "CommonFramework/GlobalSettingsPanel.h"
 #include "CommonFramework/Panels/OptionsPanel.h"
 #include "CommonFramework/VideoPipeline/VideoFeed.h"
 #include "CommonTools/OCR/OCR_Routines.h"
@@ -25,6 +26,7 @@
 #include "ControllerInput/Gamepad/GamepadInput_State.h"
 #include "Controllers/Controller.h"
 #include "Controllers/ControllerSession.h"
+#include "Integrations/AgentServiceSettings.h"
 #include "Integrations/ProgramTracker.h"
 #include "NintendoSwitch/Controllers/NintendoSwitch_ControllerButtons.h"
 #include "NintendoSwitch/Controllers/Procon/NintendoSwitch_ProController.h"
@@ -206,7 +208,7 @@ void run_on_open_console(uint64_t program_id, const std::function<void(Trackable
 //  Discord bot's button commands do), so it must only queue commands.
 void run_on_controller(TrackableConsole& console, const std::function<void(AbstractController&)>& function){
     if (console.controllers() == 0){
-        throw AgentToolError("the program's console has no controller");
+        throw AgentToolError("the program's console has no controller; ask the user to choose one in the program's panel or set the default console in Global Settings' Agent API group");
     }
     bool ran = false;
     std::string error = console.controller(0).try_run<AbstractController>([&](AbstractController& controller){
@@ -243,7 +245,8 @@ std::vector<AgentProgramInfo> ProgramBackend::list_programs() const{
 }
 
 void ProgramBackend::open_program(const std::string& identifier){
-    std::string error = ProgramTracker::instance().open_program(identifier, OPEN_PROGRAM_TIMEOUT);
+    JsonValue default_console = GlobalSettings::instance().AGENT_SERVICE->default_console();
+    std::string error = ProgramTracker::instance().open_program(identifier, OPEN_PROGRAM_TIMEOUT, default_console);
     if (!error.empty()){
         throw AgentToolError(error);
     }
@@ -365,7 +368,7 @@ std::shared_ptr<const ImageRGB32> ProgramBackend::console_frame(uint64_t program
         frame = console.video_feed().snapshot().frame;
     });
     if (!frame || frame->width() == 0 || frame->height() == 0){
-        throw AgentToolError("there is no video; ask the user to select the capture card in the program's panel");
+        throw AgentToolError("there is no video; ask the user to select the capture card in the program's panel or set the default console in Global Settings' Agent API group");
     }
     return frame;
 }

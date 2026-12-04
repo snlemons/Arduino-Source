@@ -7,6 +7,7 @@
 #include "Common/Cpp/ScopeExit.h"
 #include "Common/Cpp/Json/JsonObject.h"
 #include "Common/Cpp/Containers/FixedLimitVector.tpp"
+#include "Integrations/AgentServer/AgentServer_DefaultConsole.h"
 #include "ConsoleProgramSession.h"
 
 namespace PokemonAutomation{
@@ -80,6 +81,16 @@ void ConsoleProgramSession::load_json(const JsonValue& json){
         m_system.load_json(*value);
     }
     m_instance->load_json(json);
+}
+
+
+void ConsoleProgramSession::fill_empty_console(const JsonValue& default_console){
+    JsonObject devices = AgentServer::missing_console_devices(m_system_option.to_json(), default_console);
+    if (devices.empty()){
+        return;
+    }
+    m_system.load_json(JsonValue(std::move(devices)));
+    save_settings();
 }
 
 

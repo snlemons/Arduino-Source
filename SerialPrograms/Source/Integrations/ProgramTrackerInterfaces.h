@@ -104,6 +104,15 @@ public:
     //  or "" otherwise: then "errors" has one error per rejected option, and
     //  is empty if every change was made.
     virtual std::string set_options(const JsonObject& changes, std::vector<std::string>& errors) = 0;
+
+    //  GUI thread only, where the program can't be closed meanwhile. Gives the
+    //  program the controller and capture card it hasn't chosen, from
+    //  "default_console": a ConsoleSetup JSON of the user's default console in
+    //  Global Settings' Agent API group. A device already chosen is left
+    //  alone, and the choice sticks as if the user had made it. Called when
+    //  the agent opens the program. Does nothing by default, and nothing for
+    //  programs without a console.
+    virtual void fill_empty_console(const JsonValue&){}
 };
 
 //  Another program can't be opened while the open one is running or

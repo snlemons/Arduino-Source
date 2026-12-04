@@ -27,6 +27,11 @@ bool console_video_is_set(const JsonValue& console_setup);
 //  Unset or missing devices are left out, so this is empty when neither is set.
 JsonObject console_setup_devices(const JsonValue& console_setup);
 
+//  The devices to copy from "default_console" into a program's ConsoleSetup
+//  ("current"): only those the program hasn't chosen. Empty when there is
+//  nothing to fill - the program has both chosen, or the default has neither.
+JsonObject missing_console_devices(const JsonValue& current, const JsonValue& default_console);
+
 //  One line for the settings page:
 //  "Default console: none" or
 //  "Default console: controller <interface> (<device>), capture card <type> (<device>)".

@@ -196,6 +196,57 @@ void test_default_console_line(Logger&, ThreadPool&){
 }
 
 
+//  Filling a program's console setup from the stored default console.
+void test_default_console_fill(Logger&, ThreadPool&){
+    JsonValue chosen = parse_json(
+        "{\"Video\": {\"SourceType\": \"Camera\", \"Camera\": \"camera-1\"},"
+        " \"Controller\": {\"Interface\": \"Serial: PABotBase2\", \"Serial: PABotBase2\": \"COM3\"}}"
+    );
+
+    JsonObject both = missing_console_devices(parse_json("{}"), chosen);
+    test_check(
+        both.size() == 2 && both.get_value("Controller") != nullptr && both.get_value("Video") != nullptr,
+        "A program with no devices chosen should get both from the default."
+    );
+
+    JsonValue program_video = parse_json("{\"Video\": {\"SourceType\": \"Camera\", \"Camera\": \"camera-2\"}}");
+    JsonObject controller_only = missing_console_devices(program_video, chosen);
+    test_check(
+        controller_only.size() == 1 && controller_only.get_value("Controller") != nullptr,
+        "A program that chose a capture card should only get the default's controller."
+    );
+
+    JsonValue program_controller = parse_json(
+        "{\"Controller\": {\"Interface\": \"Serial: PABotBase\", \"Serial: PABotBase\": \"COM1\"}}"
+    );
+    JsonObject video_only = missing_console_devices(program_controller, chosen);
+    test_check(
+        video_only.size() == 1 && video_only.get_value("Video") != nullptr,
+        "A program that chose a controller should only get the default's capture card."
+    );
+
+    JsonValue program_both = parse_json(
+        "{\"Video\": {\"SourceType\": \"Camera\", \"Camera\": \"camera-2\"},"
+        " \"Controller\": {\"Interface\": \"Serial: PABotBase\", \"Serial: PABotBase\": \"COM1\"}}"
+    );
+    test_check(
+        missing_console_devices(program_both, chosen).empty(),
+        "A program with both devices chosen should be left alone."
+    );
+
+    test_check(
+        missing_console_devices(parse_json("{}"), JsonValue()).empty(),
+        "An empty default should change nothing."
+    );
+    test_check(
+        missing_console_devices(parse_json("{}"), parse_json(
+            "{\"Video\": {\"SourceType\": \"None\"}, \"Controller\": {}}"
+        )).empty(),
+        "A default with no devices chosen should change nothing."
+    );
+}
+
+
 //  initialize, notifications/initialized, tools/list, ping, DELETE.
 void test_handshake_and_tool_list(Logger& logger, ThreadPool& thread_pool){
     AgentServiceFixture fixture(logger, thread_pool);
@@ -2448,7 +2499,7 @@ void test_console_tools_production_backend(Logger& logger, ThreadPool& thread_po
         test_check(status["video"]["available"] == true && status["video"]["width"] == 320, "Wrong video: " + status.dump());
         test_check(status["controller"]["ready"] == false && status["controller"]["error"].get<std::string>().find("has no controller") != std::string::npos, "Wrong controller: " + status.dump());
 
-        call_fails(client, "press_buttons", {{"buttons", "A"}, {"observe", false}}, "the program's console has no controller (0 of 1 presses were sent). The controller couldn't be released: the program's console has no controller");
+        call_fails(client, "press_buttons", {{"buttons", "A"}, {"observe", false}}, "the program's console has no controller; ask the user to choose one in the program's panel or set the default console in Global Settings' Agent API group (0 of 1 presses were sent). The controller couldn't be released: the program's console has no controller; ask the user to choose one in the program's panel or set the default console in Global Settings' Agent API group");
         json cancelled = call_ok(client, "cancel_all_commands_blocking");
         test_check(
             cancelled["controller_released"] == false && cancelled["note"].get<std::string>().find("the controller wasn't released") != std::string::npos,
@@ -3227,6 +3278,7 @@ void add_tests_AgentServer(UnitTestDatabase& database, ThreadPool& thread_pool){
     database.add<AgentServerTest>("AgentServer - Tool definitions match the implementations", thread_pool, test_tool_definitions_match_implementations);
     database.add<AgentServerTest>("AgentServer - Default console devices", thread_pool, test_default_console_devices);
     database.add<AgentServerTest>("AgentServer - Default console settings line", thread_pool, test_default_console_line);
+    database.add<AgentServerTest>("AgentServer - Default console fill", thread_pool, test_default_console_fill);
     database.add<AgentServerTest>("AgentServer - MCP handshake and tool list", thread_pool, test_handshake_and_tool_list);
     database.add<AgentServerTest>("AgentServer - list_programs", thread_pool, test_list_programs);
     database.add<AgentServerTest>("AgentServer - list_programs with the app's program lists", thread_pool, test_list_programs_production_backend);
