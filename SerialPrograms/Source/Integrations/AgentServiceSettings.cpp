@@ -42,7 +42,7 @@ public:
         m_system_option.load_json(current);
 
         QVBoxLayout* layout = new QVBoxLayout(this);
-        m_widget.reset(new GameConsole::ConsoleSystemWidget(*this, m_system));
+        m_widget = std::make_unique<GameConsole::ConsoleSystemWidget>(*this, m_system);
         layout->addWidget(m_widget.get());
         QLabel* note = new QLabel(
             "Only the controller and the capture card chosen here are remembered. "
@@ -68,7 +68,9 @@ private:
     GameConsole::ConsoleSystemOption m_system_option;
     GameConsole::ConsoleSystemSession m_system;
     //  The widget reaches into m_system, so it must die first: a QObject child
-    //  would be deleted by ~QObject, after the member is already gone.
+    //  would be deleted by ~QObject, after the member is already gone. It is also
+    //  parented to this dialog, which is fine — the unique_ptr deletes it first
+    //  and detaches it from the parent's child list.
     std::unique_ptr<GameConsole::ConsoleSystemWidget> m_widget;
 };
 
@@ -208,7 +210,6 @@ void AgentServiceSettingsOption::restore_defaults(){
     GroupOption::restore_defaults();
     refresh_default_console_text();
 }
-
 
 void AgentServiceSettingsOption::refresh_default_console_text(){
     default_console_text.set_text(AgentServer::describe_default_console(default_console()));
