@@ -693,6 +693,15 @@ public:
 //  A complete header section over the size limit is rejected with 400,
 //  even though it arrives in one piece (the in-progress limit check only
 //  fires while the terminator is still missing).
+//
+//  The 400 is best effort, not a guarantee: about 50 KiB of the request is
+//  still unread in the server's receive queue when the response is written,
+//  and a close with unread receive data may reset the connection - which
+//  discards what the server wrote first (the close contract in
+//  Sockets_Tests.cpp and ServerSocket_WinSocket.cpp promises promptness and
+//  integrity, not delivery). So this asserts what is promised: the handler
+//  is not called, the close is prompt, the server keeps listening, and any
+//  bytes that do arrive are the start of the 400.
 class Test_Http2_HeadersTooLarge : public TestHttpServer{
 public:
     using TestHttpServer::TestHttpServer;
@@ -731,23 +740,62 @@ public:
             TestClient client(m_thread_pool);
             if (!client.connect(port)){
                 error = "The client did not connect";
-            }else if (!client.send_all(request)){
-                error = "The client did not send the request";
             }else{
-                const std::string expected =
-                    "HTTP/1.1 400 Bad Request\r\n"
-                    "Content-Length: 19\r\n"
-                    "Connection: close\r\n"
-                    "\r\n"
-                    "Malformed request.\n";
-                if (!client.wait_for_bytes(expected.size()) || client.received_snapshot() != expected){
-                    error = "Bad error response:\n" + client.received_snapshot();
+                //  The send may fail partway through once the server has
+                //  hung up; that is expected.
+                client.send_all(request);
+                //  Wait for the close, not for the bytes: a reset loses the
+                //  response, so the bytes are checked only if they arrive.
+                if (!client.waiter.wait_for(
+                    HTTP_TEST_WAIT,
+                    [&client]{ return client.disconnected.load() >= 1; }
+                )){
+                    error = "The server did not close the oversized-header connection";
+                }else{
+                    const std::string expected =
+                        "HTTP/1.1 400 Bad Request\r\n"
+                        "Content-Length: 19\r\n"
+                        "Connection: close\r\n"
+                        "\r\n"
+                        "Malformed request.\n";
+                    const std::string received = client.received_snapshot();
+                    if (received.size() > expected.size() ||
+                        expected.compare(0, received.size(), received) != 0
+                    ){
+                        error = "The client received something other than the 400 (" +
+                            std::to_string(received.size()) + " bytes):\n" + received;
+                    }
                 }
             }
         }
 
         if (error.empty() && handler_called.load()){
             error = "The handler was called for a rejected request";
+        }
+
+        if (error.empty()){
+            //  The server must still be listening afterwards.
+            TestClient client(m_thread_pool);
+            if (!client.connect(port)){
+                error = "The client did not connect after the oversized-header test";
+            }else if (!client.send_all(
+                "POST / HTTP/1.1\r\n"
+                "Content-Length: 0\r\n"
+                "\r\n"
+            )){
+                error = "The client did not send the request";
+            }else{
+                const std::string expected =
+                    "HTTP/1.1 200 OK\r\n"
+                    "Content-Length: 2\r\n"
+                    "Connection: keep-alive\r\n"
+                    "\r\n"
+                    "ok";
+                if (!client.wait_for_bytes(expected.size()) || client.received_snapshot() != expected){
+                    error = "The server did not answer after the oversized-header test:\n" +
+                        client.received_snapshot();
+                }
+            }
         }
 
         server.stop();
