@@ -987,6 +987,8 @@ file(GLOB LIBRARY_SOURCES
     Source/Integrations/AgentServer/AgentServer_ConsoleTools.h
     Source/Integrations/AgentServer/AgentServer_BoxCatalogue.cpp
     Source/Integrations/AgentServer/AgentServer_BoxCatalogue.h
+    Source/Integrations/AgentServer/AgentServer_DefaultConsole.cpp
+    Source/Integrations/AgentServer/AgentServer_DefaultConsole.h
     Source/Integrations/AgentServer/AgentServer_Defaults.h
     Source/Integrations/AgentServer/AgentServer_FakeBackend.h
     Source/Integrations/AgentServer/AgentServer_InputControl.cpp
