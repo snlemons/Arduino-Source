@@ -3,9 +3,9 @@
  *  From: https://github.com/PokemonAutomation/
  *
  *  The default console from Global Settings: a controller, a capture card and
- *  an audio input, picked once by the user, which open_program gives to
- *  programs that have none of them chosen. These functions are pure: no Qt, no
- *  ProgramTracker and no hardware.
+ *  an audio input, picked once by the user. open_program fills it into a
+ *  program device by device, for each one the program has not chosen.
+ *  These functions are pure: no Qt, no ProgramTracker and no hardware.
  */
 
 #ifndef PokemonAutomation_AgentServer_DefaultConsole_H

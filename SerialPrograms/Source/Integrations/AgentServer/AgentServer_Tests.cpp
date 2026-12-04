@@ -299,6 +299,24 @@ void test_default_console_fill(Logger&, ThreadPool&){
         "A program with no audio input should get the default's audio."
     );
 
+    //  When a program already has two of the three, the default supplies exactly one.
+    JsonValue program_video_and_audio = parse_json(
+        "{\"Video\": {\"SourceType\": \"Camera\", \"Camera\": \"camera-2\"},"
+        " \"Audio\": {\"InputSourceType\": \"InputSource_Device\", \"InputSource_Device\": \"Headset\"}}"
+    );
+    test_check(
+        missing_console_devices(program_video_and_audio, chosen).size() == 1 && missing_console_devices(program_video_and_audio, chosen).get_value("Controller") != nullptr,
+        "A program with its own capture card and audio should only get the default's controller."
+    );
+    JsonValue program_audio_and_controller = parse_json(
+        "{\"Audio\": {\"InputSourceType\": \"InputSource_Device\", \"InputSource_Device\": \"Headset\"},"
+        " \"Controller\": {\"Interface\": \"Serial: PABotBase\", \"Serial: PABotBase\": \"COM1\"}}"
+    );
+    test_check(
+        missing_console_devices(program_audio_and_controller, chosen).size() == 1 && missing_console_devices(program_audio_and_controller, chosen).get_value("Video") != nullptr,
+        "A program with its own audio and controller should only get the default's capture card."
+    );
+
     JsonValue program_all = parse_json(
         "{\"Video\": {\"SourceType\": \"Camera\", \"Camera\": \"camera-2\"},"
         " \"Audio\": {\"InputSourceType\": \"InputSource_Device\", \"InputSource_Device\": \"Headset\"},"
