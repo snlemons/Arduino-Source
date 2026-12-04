@@ -148,6 +148,24 @@ JsonObject console_setup_devices(const JsonValue& console_setup){
 }
 
 
+JsonObject missing_console_devices(const JsonValue& current, const JsonValue& default_console){
+    JsonObject devices;
+
+    const JsonObject* defaults = default_console.to_object();
+    if (defaults == nullptr){
+        return devices;
+    }
+    if (!console_controller_is_set(current) && console_controller_is_set(default_console)){
+        devices["Controller"] = defaults->get_value("Controller")->clone();
+    }
+    if (!console_video_is_set(current) && console_video_is_set(default_console)){
+        devices["Video"] = defaults->get_value("Video")->clone();
+    }
+
+    return devices;
+}
+
+
 std::string describe_default_console(const JsonValue& default_console){
     std::string controller_interface, controller_name;
     std::string video_type, video_name;
