@@ -4,6 +4,7 @@
  *
  */
 
+#include <memory>
 #include <QApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -35,31 +36,26 @@ public:
         : QDialog(parent)
         , m_system_option(1)
         , m_system(m_system_option, true, 0)
-        , m_widget(nullptr)
 {
         setWindowTitle("Set Default Console");
 
         m_system_option.load_json(current);
 
         QVBoxLayout* layout = new QVBoxLayout(this);
-        m_widget = new GameConsole::ConsoleSystemWidget(*this, m_system);
-        layout->addWidget(m_widget);
-        layout->addWidget(new QLabel(
+        m_widget.reset(new GameConsole::ConsoleSystemWidget(*this, m_system));
+        layout->addWidget(m_widget.get());
+        QLabel* note = new QLabel(
             "Only the controller and the capture card chosen here are remembered. "
             "Audio and overlay settings are per-program.",
             this
-        ));
+        );
+        note->setWordWrap(true);
+        layout->addWidget(note);
 
         QDialogButtonBox* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
         layout->addWidget(buttons);
         connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
         connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
-    }
-
-    ~DefaultConsoleDialog() override{
-        //  The widget holds references into m_system. As a child of this dialog
-        //  it would be deleted by ~QObject, after the member is already gone.
-        delete m_widget;
     }
 
     //  The controller and the capture card that are chosen, and nothing else.
@@ -71,7 +67,9 @@ public:
 private:
     GameConsole::ConsoleSystemOption m_system_option;
     GameConsole::ConsoleSystemSession m_system;
-    GameConsole::ConsoleSystemWidget* m_widget;
+    //  The widget reaches into m_system, so it must die first: a QObject child
+    //  would be deleted by ~QObject, after the member is already gone.
+    std::unique_ptr<GameConsole::ConsoleSystemWidget> m_widget;
 };
 
 
