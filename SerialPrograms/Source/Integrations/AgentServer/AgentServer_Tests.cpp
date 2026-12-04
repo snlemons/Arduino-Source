@@ -25,7 +25,9 @@
 #include "Common/Cpp/Concurrency/ThreadPool.h"
 #include "Common/Cpp/Filesystem/FileIO.h"
 #include "Common/Cpp/Filesystem/Filesystem.h"
+#include "Common/Cpp/Json/JsonObject.h"
 #include "Common/Cpp/Json/JsonTools.h"
+#include "Common/Cpp/Json/JsonValue.h"
 #include "Common/Cpp/Options/BatchOption.h"
 #include "Common/Cpp/Options/ConfigOptionChanges.h"
 #include "Common/Cpp/Options/SimpleIntegerOption.h"
@@ -47,6 +49,7 @@
 #include "VideoGames/PokemonLZA/Programs/PokemonLZA_BoxSorter.h"
 #include "VideoGames/PokemonLZA/Programs/PokemonLZA_FastTravelTo.h"
 #include "AgentServer_ConsoleTools.h"
+#include "AgentServer_DefaultConsole.h"
 #include "AgentServer_InputControl.h"
 #include "AgentServer_InputSteps.h"
 #include "AgentServer_BoxCatalogue.h"
@@ -118,6 +121,77 @@ void test_program_finished_exception_message(Logger&, ThreadPool&){
     test_check(
         ProgramFinishedException("Arrived at Route 1").message() == "Arrived at Route 1",
         "ProgramFinishedException lost its message."
+    );
+}
+
+
+//  The default console is ConsoleSetup JSON (GameConsole/Framework/ConsoleSystemOption.h).
+//  A device is chosen when its entry under the interface / source type is non-empty.
+void test_default_console_devices(Logger&, ThreadPool&){
+    JsonValue chosen = parse_json(
+        "{\"Video\": {\"SourceType\": \"Camera\", \"Camera\": \"Live Gamer Ultra-Video\"},"
+        " \"Audio\": {\"Input\": \"Default\"},"
+        " \"Overlay\": {},"
+        " \"Controller\": {\"EnableInput\": true, \"Interface\": \"Serial: PABotBase2\", \"Serial: PABotBase2\": \"COM8\"}}"
+    );
+    test_check(console_controller_is_set(chosen), "A controller with an interface and a port should be set.");
+    test_check(console_video_is_set(chosen), "A camera with a device name should be set.");
+
+    JsonObject devices = console_setup_devices(chosen);
+    test_check(devices.size() == 2, "Only the controller and the video device should be carried over.");
+    test_check(devices.get_value("Controller") != nullptr, "The controller was not carried over.");
+    test_check(devices.get_value("Video") != nullptr, "The capture card was not carried over.");
+
+    //  Nothing chosen: the controller entry is empty and the video source is None.
+    JsonValue unchosen = parse_json(
+        "{\"Video\": {\"SourceType\": \"None\"},"
+        " \"Controller\": {\"EnableInput\": true, \"Interface\": \"Serial: PABotBase2\", \"Serial: PABotBase2\": \"\"}}"
+    );
+    test_check(!console_controller_is_set(unchosen), "An empty device entry is not a chosen controller.");
+    test_check(!console_video_is_set(unchosen), "Source type None is not a chosen capture card.");
+    test_check(console_setup_devices(unchosen).size() == 0, "An unchosen setup has no devices to carry over.");
+
+    //  No keys at all.
+    test_check(!console_controller_is_set(JsonValue()), "An empty JSON value has no controller.");
+    test_check(!console_video_is_set(parse_json("{}")), "An empty object has no capture card.");
+}
+
+
+//  The line the settings page shows for the stored default console.
+void test_default_console_line(Logger&, ThreadPool&){
+    test_check(describe_default_console(JsonValue()) == "Default console: none", "An empty default should read as none.");
+    test_check(
+        describe_default_console(parse_json(
+            "{\"Video\": {\"SourceType\": \"None\"},"
+            " \"Controller\": {\"Interface\": \"Serial: PABotBase2\", \"Serial: PABotBase2\": \"\"}}"
+        )) == "Default console: none",
+        "An unchosen default should read as none."
+    );
+
+    JsonValue chosen = parse_json(
+        "{\"Video\": {\"SourceType\": \"Camera\", \"Camera\": \"Live Gamer Ultra-Video\"},"
+        " \"Controller\": {\"EnableInput\": true, \"Interface\": \"Serial: PABotBase2\", \"Serial: PABotBase2\": \"COM8\"}}"
+    );
+    test_check(
+        describe_default_console(chosen)
+            == "Default console: controller Serial: PABotBase2 (COM8), capture card Camera (Live Gamer Ultra-Video)",
+        "Both devices should be named."
+    );
+
+    JsonValue controller_only = parse_json(
+        "{\"Controller\": {\"Interface\": \"Serial: PABotBase2\", \"Serial: PABotBase2\": \"COM8\"}}"
+    );
+    test_check(
+        describe_default_console(controller_only) == "Default console: controller Serial: PABotBase2 (COM8), no capture card",
+        "A capture card that is not set should be named as missing."
+    );
+
+    JsonValue video_only = parse_json(
+        "{\"Video\": {\"SourceType\": \"Camera\", \"Camera\": \"Live Gamer Ultra-Video\"}}"
+    );
+    test_check(
+        describe_default_console(video_only) == "Default console: no controller, capture card Camera (Live Gamer Ultra-Video)",
+        "A controller that is not set should be named as missing."
     );
 }
 
@@ -3151,6 +3225,8 @@ void test_user_holding_stale_net(Logger&, ThreadPool&){
 
 void add_tests_AgentServer(UnitTestDatabase& database, ThreadPool& thread_pool){
     database.add<AgentServerTest>("AgentServer - Tool definitions match the implementations", thread_pool, test_tool_definitions_match_implementations);
+    database.add<AgentServerTest>("AgentServer - Default console devices", thread_pool, test_default_console_devices);
+    database.add<AgentServerTest>("AgentServer - Default console settings line", thread_pool, test_default_console_line);
     database.add<AgentServerTest>("AgentServer - MCP handshake and tool list", thread_pool, test_handshake_and_tool_list);
     database.add<AgentServerTest>("AgentServer - list_programs", thread_pool, test_list_programs);
     database.add<AgentServerTest>("AgentServer - list_programs with the app's program lists", thread_pool, test_list_programs_production_backend);
