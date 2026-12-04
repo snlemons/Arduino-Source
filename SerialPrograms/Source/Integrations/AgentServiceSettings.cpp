@@ -34,7 +34,8 @@ public:
         : QDialog(parent)
         , m_system_option(1)
         , m_system(m_system_option, true, 0)
-    {
+        , m_widget(nullptr)
+{
         setWindowTitle("Set Default Console");
 
         m_system_option.load_json(current);
@@ -47,6 +48,12 @@ public:
         layout->addWidget(buttons);
         connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
         connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    }
+
+    ~DefaultConsoleDialog() override{
+        //  The widget holds references into m_system. As a child of this dialog
+        //  it would be deleted by ~QObject, after the member is already gone.
+        delete m_widget;
     }
 
     //  The controller and the capture card that are chosen, and nothing else.
