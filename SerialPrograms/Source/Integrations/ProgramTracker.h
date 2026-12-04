@@ -85,11 +85,19 @@ public:
     //  program list, and waits up to "timeout" for it to open. Refused while
     //  a program is running or stopping (program_busy_error()). Returns "" on success, otherwise an error.
     //
+    //  "default_console" is the Agent API's default console, a ConsoleSetup
+    //  JSON: once the program is open, it is given the devices it hasn't
+    //  chosen from it (TrackableProgram::fill_empty_console()).
+    //
     //  Call from any thread except the GUI thread (where it fails at once):
     //  the panel is opened on the GUI thread, and this waits for it. The wait
     //  ends early, with an error, if the program list goes away (the app is
     //  closing).
-    std::string open_program(const std::string& identifier, std::chrono::milliseconds timeout);
+    std::string open_program(
+        const std::string& identifier,
+        std::chrono::milliseconds timeout,
+        const JsonValue& default_console = JsonValue()
+    );
 
     //  The open program's identifier and options (TrackableProgram::current_options()),
     //  read on the GUI thread, where the program can't be closed meanwhile.
@@ -229,7 +237,16 @@ private:
     );
 
     //  open_program() without the logging.
-    std::string wait_for_open_program(const std::string& identifier, std::chrono::milliseconds timeout);
+    std::string wait_for_open_program(
+        const std::string& identifier,
+        std::chrono::milliseconds timeout,
+        const JsonValue& default_console
+    );
+
+    //  GUI thread. Fills in what the open program has none of from
+    //  "default_console" (TrackableProgram::fill_empty_console()). Does nothing
+    //  if no program is open.
+    void fill_open_console(const JsonValue& default_console);
 
     //  Under m_lock. The program_busy_error() of the first running or
     //  stopping program, or "" if there is none.

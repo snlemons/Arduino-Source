@@ -313,9 +313,13 @@ std::string ProgramTracker::first_program_busy_error(){
     return "";
 }
 
-std::string ProgramTracker::open_program(const std::string& identifier, std::chrono::milliseconds timeout){
+std::string ProgramTracker::open_program(
+    const std::string& identifier,
+    std::chrono::milliseconds timeout,
+    const JsonValue& default_console
+){
     std::string header = "open_program(" + identifier + ")";
-    std::string error = wait_for_open_program(identifier, timeout);
+    std::string error = wait_for_open_program(identifier, timeout, default_console);
     if (error.empty()){
         global_logger_tagged().log("ProgramTracker::" + header, COLOR_BLUE);
     }else{
@@ -323,7 +327,11 @@ std::string ProgramTracker::open_program(const std::string& identifier, std::chr
     }
     return error;
 }
-std::string ProgramTracker::wait_for_open_program(const std::string& identifier, std::chrono::milliseconds timeout){
+std::string ProgramTracker::wait_for_open_program(
+    const std::string& identifier,
+    std::chrono::milliseconds timeout,
+    const JsonValue& default_console
+){
     GuiTaskText text{
         .function = "open_program",
         .cant = "programs can't be opened",
@@ -336,7 +344,7 @@ std::string ProgramTracker::wait_for_open_program(const std::string& identifier,
         [this]{
             return first_program_busy_error();
         },
-        [this, identifier](TrackableProgramList& program_list){
+        [this, identifier, default_console](TrackableProgramList& program_list){
             {
                 std::lock_guard<Mutex> lg(m_lock);
                 std::string error = first_program_busy_error();
@@ -346,10 +354,30 @@ std::string ProgramTracker::wait_for_open_program(const std::string& identifier,
             }
             //  Without m_lock: opening and closing panels adds and removes
             //  programs.
-            return program_list.open_program(identifier);
+            std::string error = program_list.open_program(identifier);
+            if (error.empty()){
+                fill_open_console(default_console);
+            }
+            return error;
         },
         timeout
     );
+}
+void ProgramTracker::fill_open_console(const JsonValue& default_console){
+    TrackableProgram* program = nullptr;
+    {
+        std::lock_guard<Mutex> lg(m_lock);
+        ProgramData* data = find_open_program().second;
+        if (data != nullptr){
+            program = &data->program;
+        }
+    }
+    if (program == nullptr){
+        return;
+    }
+    //  Without m_lock: filling in settings runs their listeners, which
+    //  shouldn't run under the tracker's lock.
+    program->fill_empty_console(default_console);
 }
 std::string ProgramTracker::run_on_gui_thread(
     const GuiTaskText& text,
