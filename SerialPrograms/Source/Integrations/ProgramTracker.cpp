@@ -359,29 +359,33 @@ std::string ProgramTracker::wait_for_open_program(
             //  programs.
             std::string error = program_list.open_program(identifier);
             if (error.empty()){
-                fill_open_console(*console);
+                fill_open_console(identifier, *console);
             }
             return error;
         },
         timeout
     );
 }
-void ProgramTracker::fill_open_console(const JsonValue& default_console){
+
+void ProgramTracker::fill_open_console(const std::string& identifier, const JsonValue& default_console){
     TrackableProgram* program = nullptr;
     {
         std::lock_guard<Mutex> lg(m_lock);
         ProgramData* data = find_open_program().second;
-        if (data != nullptr){
+        //  Only if it's the program that was just opened, not some other one.
+        if (data != nullptr && data->program.identifier() == identifier){
             program = &data->program;
         }
     }
     if (program == nullptr){
         return;
     }
-    //  Without m_lock: filling in settings runs their listeners, which
+    //  Without m_lock, and on the GUI thread where the program's panel is only
+    //  built and closed: filling in settings runs their listeners, which
     //  shouldn't run under the tracker's lock.
     program->fill_empty_console(default_console);
 }
+
 std::string ProgramTracker::run_on_gui_thread(
     const GuiTaskText& text,
     const std::function<std::string()>& precheck,

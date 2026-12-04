@@ -15,9 +15,9 @@
 #include "Common/Cpp/Logging/LastLogTracker.h"
 #include "CommonFramework/ImageTypes/ImageRGB32.h"
 #include "CommonFramework/Logging/Logger.h"
-#include "CommonFramework/GlobalSettingsPanel.h"
 #include "Common/Cpp/Filesystem/FileIO.h"
 #include "Common/Cpp/Filesystem/Filesystem.h"
+#include "CommonFramework/GlobalSettingsPanel.h"
 #include "CommonFramework/Panels/OptionsPanel.h"
 #include "CommonFramework/VideoPipeline/VideoFeed.h"
 #include "CommonTools/OCR/OCR_Routines.h"
@@ -368,7 +368,7 @@ std::shared_ptr<const ImageRGB32> ProgramBackend::console_frame(uint64_t program
         frame = console.video_feed().snapshot().frame;
     });
     if (!frame || frame->width() == 0 || frame->height() == 0){
-        throw AgentToolError("there is no video; ask the user to select the capture card in the program's panel");
+        throw AgentToolError("there is no video; ask the user to select the capture card in the program's panel or set the default console in Global Settings' Agent API group");
     }
     return frame;
 }

@@ -243,10 +243,10 @@ private:
         const JsonValue& default_console
     );
 
-    //  GUI thread. Fills in what the open program has none of from
+    //  GUI thread. Fills in what program "identifier" has none of from
     //  "default_console" (TrackableProgram::fill_empty_console()). Does nothing
-    //  if no program is open.
-    void fill_open_console(const JsonValue& default_console);
+    //  if it isn't the open program.
+    void fill_open_console(const std::string& identifier, const JsonValue& default_console);
 
     //  Under m_lock. The program_busy_error() of the first running or
     //  stopping program, or "" if there is none.
