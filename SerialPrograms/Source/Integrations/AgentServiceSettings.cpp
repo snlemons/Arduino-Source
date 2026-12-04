@@ -7,6 +7,7 @@
 #include <QApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QLabel>
 #include <QVBoxLayout>
 #include "Common/Cpp/Json/JsonObject.h"
 #include "Common/Cpp/Options/ConfigOption.h"
@@ -43,6 +44,11 @@ public:
         QVBoxLayout* layout = new QVBoxLayout(this);
         m_widget = new GameConsole::ConsoleSystemWidget(*this, m_system);
         layout->addWidget(m_widget);
+        layout->addWidget(new QLabel(
+            "Only the controller and the capture card chosen here are remembered. "
+            "Audio and overlay settings are per-program.",
+            this
+        ));
 
         QDialogButtonBox* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
         layout->addWidget(buttons);
@@ -199,6 +205,12 @@ void AgentServiceSettingsOption::load_json(const JsonValue& json){
     GroupOption::load_json(json);
     refresh_default_console_text();
 }
+
+void AgentServiceSettingsOption::restore_defaults(){
+    GroupOption::restore_defaults();
+    refresh_default_console_text();
+}
+
 
 void AgentServiceSettingsOption::refresh_default_console_text(){
     default_console_text.set_text(AgentServer::describe_default_console(default_console()));

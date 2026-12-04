@@ -45,6 +45,7 @@ public:
 
 private:
     virtual void load_json(const JsonValue& json) override;
+    virtual void restore_defaults() override;
     virtual void on_press(ButtonCell& button) override;
 
     void choose_default_console();
