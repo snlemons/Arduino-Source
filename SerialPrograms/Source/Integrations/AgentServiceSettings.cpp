@@ -283,7 +283,9 @@ void AgentServiceSettingsOption::on_press(ButtonCell& button){
         return;
     }
     if (&button == &set_default_console){
+        std::cout << "[DEBUG-dlgC] on_press: before choose_default_console" << std::endl;
         choose_default_console();
+        std::cout << "[DEBUG-dlgC] on_press: choose_default_console returned" << std::endl;
         return;
     }
     if (&button == &clear_default_console){
