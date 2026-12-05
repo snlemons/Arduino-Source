@@ -4,6 +4,7 @@
  *
  */
 
+#include <iostream>
 #include <memory>
 #include <QApplication>
 #include <QDialog>
@@ -38,6 +39,7 @@ public:
         , m_system(m_system_option, true, 0)
 {
         setWindowTitle("Set Default Console");
+        std::cout << "[DEBUG-dlgB] DefaultConsoleDialog constructed" << std::endl;
 
         m_system_option.load_json(current);
 
@@ -54,8 +56,20 @@ public:
 
         QDialogButtonBox* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
         layout->addWidget(buttons);
-        connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
-        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        connect(buttons, &QDialogButtonBox::accepted, this, [this]{
+            std::cout << "[DEBUG-dlgB] accepted signal" << std::endl;
+            accept();
+        });
+        connect(buttons, &QDialogButtonBox::rejected, this, [this]{
+            std::cout << "[DEBUG-dlgB] rejected signal" << std::endl;
+            reject();
+        });
+    }
+
+    ~DefaultConsoleDialog(){
+        std::cout << "[DEBUG-dlgB] dtor: deleting the console widget" << std::endl;
+        m_widget.reset();
+        std::cout << "[DEBUG-dlgB] dtor: console widget deleted" << std::endl;
     }
 
     //  The controller, the capture card and the audio input that are chosen, and nothing else.
@@ -217,7 +231,9 @@ void AgentServiceSettingsOption::refresh_default_console_text(){
 
 void AgentServiceSettingsOption::choose_default_console(){
     DefaultConsoleDialog dialog(QApplication::activeWindow(), default_console());
-    if (dialog.exec() != QDialog::Accepted){
+    int result = dialog.exec();
+    std::cout << "[DEBUG-dlgB] exec() returned " << result << " (1 = Accepted, 0 = Rejected)" << std::endl;
+    if (result != QDialog::Accepted){
         return;
     }
     JsonObject devices = dialog.chosen_devices();

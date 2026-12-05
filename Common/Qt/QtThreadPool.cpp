@@ -4,6 +4,9 @@
  *
  */
 
+#include <chrono>
+#include <iostream>
+#include <thread>
 #include "Common/Cpp/Concurrency/Qt6.9ThreadBugWorkaround.h"
 #include "Common/Cpp/Concurrency/SpinPause.h"
 #include "QtThreadPool.h"
@@ -160,10 +163,16 @@ QObject* QtEventThread::add_object(std::function<std::unique_ptr<QObject>()> fac
     return m_object.get();
 }
 void QtEventThread::remove_object(){
+    std::cout << "[DEBUG-dlgA] remove_object(): posting, caller = " << std::this_thread::get_id() << std::endl;
     QMetaObject::invokeMethod(m_dummy.load(std::memory_order_relaxed), [this]{
         remove_object_internal();
     });
     std::unique_lock<Mutex> lg(m_lock);
+    if (!m_cv.wait_for(lg, std::chrono::seconds(3), [this]{ return m_object == nullptr; })){
+        std::cout << "[DEBUG-dlgA] remove_object(): object thread did NOT run remove_object_internal() in 3 s." << std::endl;
+    }else{
+        std::cout << "[DEBUG-dlgA] remove_object(): object destroyed by its own thread." << std::endl;
+    }
     m_cv.wait(lg, [this]{ return m_object == nullptr; });
 }
 void QtEventThread::run(){
@@ -188,6 +197,7 @@ void QtEventThread::add_object_internal(){
     m_cv.notify_all();
 }
 void QtEventThread::remove_object_internal(){
+    std::cout << "[DEBUG-dlgA] remove_object_internal() ran on " << std::this_thread::get_id() << std::endl;
     {
         std::lock_guard<Mutex> lg(m_lock);
 //        cout << "destructing on: " << std::this_thread::get_id() << endl;
