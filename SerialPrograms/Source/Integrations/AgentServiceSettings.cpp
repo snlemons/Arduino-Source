@@ -7,8 +7,12 @@
 #include <iostream>
 #include <memory>
 #include <QApplication>
+#include <QCloseEvent>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QFocusEvent>
+#include <QHideEvent>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QVBoxLayout>
 #include "Common/Cpp/Json/JsonObject.h"
@@ -70,8 +74,33 @@ public:
         std::cout << "[DEBUG-dlgB] dtor: deleting the console widget" << std::endl;
         m_widget.reset();
         std::cout << "[DEBUG-dlgB] dtor: console widget deleted" << std::endl;
+        std::cout << "[DEBUG-dlgB] dtor: widget gone, session and options now"
+                  << std::endl;
     }
 
+protected:
+    void done(int result) override{
+        std::cout << "[DEBUG-dlgC] done(" << result << ")" << std::endl;
+        QDialog::done(result);
+    }
+    void closeEvent(QCloseEvent* event) override{
+        std::cout << "[DEBUG-dlgC] closeEvent spontaneous = " << event->spontaneous() << std::endl;
+        QDialog::closeEvent(event);
+    }
+    void hideEvent(QHideEvent* event) override{
+        std::cout << "[DEBUG-dlgC] hideEvent" << std::endl;
+        QDialog::hideEvent(event);
+    }
+    void keyPressEvent(QKeyEvent* event) override{
+        std::cout << "[DEBUG-dlgC] keyPressEvent key = " << event->key() << std::endl;
+        QDialog::keyPressEvent(event);
+    }
+    void focusOutEvent(QFocusEvent* event) override{
+        std::cout << "[DEBUG-dlgC] focusOutEvent" << std::endl;
+        QDialog::focusOutEvent(event);
+    }
+
+public:
     //  The controller, the capture card and the audio input that are chosen, and nothing else.
     JsonObject chosen_devices() const{
         return AgentServer::console_setup_devices(m_system_option.to_json());
@@ -230,10 +259,12 @@ void AgentServiceSettingsOption::refresh_default_console_text(){
 }
 
 void AgentServiceSettingsOption::choose_default_console(){
+    std::cout << "[DEBUG-dlgC] choose_default_console: opening" << std::endl;
     DefaultConsoleDialog dialog(QApplication::activeWindow(), default_console());
     int result = dialog.exec();
     std::cout << "[DEBUG-dlgB] exec() returned " << result << " (1 = Accepted, 0 = Rejected)" << std::endl;
     if (result != QDialog::Accepted){
+        std::cout << "[DEBUG-dlgC] exec rejected" << std::endl;
         return;
     }
     JsonObject devices = dialog.chosen_devices();
@@ -242,6 +273,7 @@ void AgentServiceSettingsOption::choose_default_console(){
     }else{
         default_console_json.set(devices.dump(0));
     }
+    std::cout << "[DEBUG-dlgC] choosing done" << std::endl;
     refresh_default_console_text();
 }
 

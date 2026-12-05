@@ -41,7 +41,7 @@
 #include "ButtonDiagram.h"
 #include "MainWindow.h"
 
-//#include <iostream>
+#include <iostream>
 //using std::cout;
 //using std::endl;
 
@@ -348,6 +348,7 @@ void MainWindow::moveEvent(QMoveEvent* event){
 }
 
 void MainWindow::close_panel() noexcept{
+    std::cout << "[DEBUG-dlgC] MainWindow::close_panel()" << std::endl;
 //    cout << "close_panel(): enter: " << m_current_panel_widget << endl;
     //  Must destroy the widget first since it references the instance.
     if (m_current_panel_widget != nullptr){
@@ -406,6 +407,7 @@ void MainWindow::load_panel(
     ScopeExit cleanup([&]{
         m_panel_transition = false;
     });
+    std::cout << "[DEBUG-dlgC] MainWindow::load_panel()" << std::endl;
     close_panel();
 
     //  Make new widget.

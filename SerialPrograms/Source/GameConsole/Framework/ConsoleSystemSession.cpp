@@ -14,7 +14,7 @@
 #include "Integrations/ProgramTracker.h"
 #include "ConsoleSystemSession.h"
 
-//#include <iostream>
+#include <iostream>
 //using std::cout;
 //using std::endl;
 
@@ -42,12 +42,15 @@ bool ConsoleSystemSession::try_shutdown() noexcept{
     return success;
 }
 ConsoleSystemSession::~ConsoleSystemSession(){
+    std::cout << "[DEBUG-dlgC] ~ConsoleSystemSession: shutting down" << std::endl;
     ProgramTracker::instance().remove_console(m_console_tracking_id);
     blocking_shutdown(
         m_logger,
         "ConsoleSystemSession",
         [this]{ return ConsoleSystemSession::try_shutdown(); }
     );
+    std::cout << "[DEBUG-dlgC] ~ConsoleSystemSession: shut down, members now"
+              << std::endl;
 }
 ConsoleSystemSession::ConsoleSystemSession(
     ConsoleSystemOption& option,
