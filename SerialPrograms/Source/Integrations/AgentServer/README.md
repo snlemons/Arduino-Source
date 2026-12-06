@@ -171,7 +171,7 @@ layer is upstream's Qt-free `Common/Cpp/HttpServer`.
 | `AgentServer_InputSteps.*`, `AgentInputTestCases.json` | The input vocabulary (buttons, d-pad, sticks, steps), `MAX_INPUT_MS`, and the test cases. From PR #1519, with bounded durations. |
 | `AgentServer_BoxCatalogue.*` | `read_box_catalogue`'s basename check and its reading of Box Sorter's catalogue (never `dump()`ing its values, which recurses), shared by both backends. |
 | `AgentServer_OptionRules.*` | Options some programs must have when an agent runs them (Box Sorter: `DRY_RUN` true, a plain `OUTPUT_FILE`), checked by `set_options` and `start_program`. |
-| `AgentServer_TestHarness.*`, `AgentServer_Tests.*`, `agent_mcp_client_check.py` | The tests (see below). |
+| `AgentServer_TestHarness.*`, `AgentServer_Tests.*`, `agent_mcp_client_check.py`, `AgentServer_TestLocations.json` | The tests (see below); the JSON is `list_locations`' expected slugs and names. |
 | `../AgentServiceSettings.*` | The "Agent API (MCP)" Global Settings group. |
 | `../AgentServiceStatusText.*` | The group's status line, rendered from the service's status. |
 | `../AgentServiceManager.*` | Starts/stops the service from the settings and on app start/exit; updates the status line. |
@@ -368,7 +368,7 @@ The exit code is 0 when all pass. The other command-line tests need the
 `agent_mcp_client_check.py` connects with the official MCP Python SDK
 (`pip install mcp`) and checks `initialize`, `tools/list`, `list_programs`,
 `open_program`, `program_status`, `get_options` and `set_options` (including their errors), `list_locations`
-(its slugs against `agent_list_locations_expected.json`) with the Fast Travel To destination, `start_program`,
+(its slugs against `AgentServer_TestLocations.json`) with the Fast Travel To destination, `start_program`,
 `stop_program` and `wait_for_program` (a timeout, a wait above the cap that a
 concurrent `stop_program` ends, and the harmless repeats), `screenshot` (a PNG
 image block) and a short `press_buttons` (and its refusal while the program

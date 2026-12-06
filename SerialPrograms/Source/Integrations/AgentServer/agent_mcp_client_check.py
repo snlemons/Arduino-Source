@@ -10,7 +10,7 @@ connects to it with the `mcp` package's Streamable HTTP client, and checks:
   - get_options and set_options: round trip, a partial update, and rejected
     updates (invalid value, unknown name) that change nothing,
   - list_locations: its exact shape and the same slugs in the same order as
-    agent_list_locations_expected.json; then the Fast Travel To program's
+    AgentServer_TestLocations.json; then the Fast Travel To program's
     destination takes a listed slug and rejects an unknown one,
   - screenshot (a PNG image block) and a short press_buttons, and that
     press_buttons is refused while the program runs,
@@ -46,7 +46,7 @@ import mcp.types as types
 READY_PREFIX = "AGENT_TEST_SERVER_READY"
 READY_TIMEOUT_S = 120
 
-EXPECTED_LOCATIONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agent_list_locations_expected.json")
+EXPECTED_LOCATIONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "AgentServer_TestLocations.json")
 FAST_TRAVEL_TO = "PokemonLZA:FastTravelTo"
 
 
@@ -221,7 +221,7 @@ async def check_options(session):
 
 
 async def check_locations(session):
-    """Returns a short note on what was checked."""
+    """Returns the number of travel spots, as a note."""
     result = await session.call_tool("list_locations", {})
     check(not result.is_error, "list_locations failed: " + text_of(result))
     structured = result.structured_content
@@ -235,7 +235,7 @@ async def check_locations(session):
         fixture = json.load(file)
     expected = [location["slug"] for location in fixture["locations"]]
     slugs = [location["slug"] for location in locations]
-    check(slugs == expected, "list_locations: the slugs differ from agent_list_locations_expected.json:\n  got      " + repr(slugs) + "\n  expected " + repr(expected))
+    check(slugs == expected, "list_locations: the slugs differ from AgentServer_TestLocations.json:\n  got      " + repr(slugs) + "\n  expected " + repr(expected))
 
     await call_ok(session, "open_program", {"identifier": FAST_TRAVEL_TO})
     changed = await call_ok(session, "set_options", {"options": {"DESTINATION": slugs[1]}})
