@@ -128,6 +128,8 @@ private:
 private:
     CameraVideoSource& m_source;
     std::shared_ptr<const VideoFrame> m_last_frame;
+    //  Debug probe for #41, not for merge: log the first frame only.
+    bool m_logged_first = false;
 
     LifetimeSanitizer m_sanitizer;
 };

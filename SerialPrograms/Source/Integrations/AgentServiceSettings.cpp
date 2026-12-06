@@ -4,8 +4,21 @@
  *
  */
 
+#include <atomic>
+#include <chrono>
 #include <iostream>
 #include <memory>
+#include <string>
+#include <thread>
+#include <version>
+#if defined(__cpp_lib_stacktrace)
+#include <stacktrace>
+#if defined(_MSC_VER)
+//  MSVC resolves the frames through DbgHelp; link its import library explicitly so the
+//  build does not depend on something else already asking for it.
+#pragma comment(lib, "dbghelp.lib")
+#endif
+#endif
 #include <QApplication>
 #include <QCloseEvent>
 #include <QDialog>
@@ -14,6 +27,8 @@
 #include <QHideEvent>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QThread>
+#include <QTimer>
 #include <QVBoxLayout>
 #include "Common/Cpp/Json/JsonObject.h"
 #include "Common/Cpp/Options/ConfigOption.h"
@@ -32,6 +47,112 @@ namespace Integration{
 namespace{
 
 
+//  ===== Debug probes for #41 (the default-console dialog freeze), round 4. =====
+//  Throwaway: not for merge. Every line is tagged [DEBUG-dlgD]; delete with the tag.
+
+
+int64_t monotonic_us(){
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()
+    ).count();
+}
+
+bool on_gui_thread(){
+    return QThread::currentThread() == qApp->thread();
+}
+
+std::string current_stacktrace(){
+#if defined(__cpp_lib_stacktrace)
+    return std::to_string(std::stacktrace::current());
+#else
+    return "stacktrace unavailable";
+#endif
+}
+
+
+//  Debug probe for #41, not for merge. The GUI thread pings `last_gui_tick_us` from a
+//  250 ms QTimer; the watcher thread in start_gui_watchdog() reads it. `watch_until_us`
+//  is 0 while the dialog is open and a deadline afterwards: the freeze arrives after the
+//  dialog itself is gone, so the watcher has to outlive it.
+struct GuiWatchdogState{
+    std::atomic<int64_t> last_gui_tick_us{0};
+    std::atomic<int64_t> watch_until_us{0};
+};
+
+GuiWatchdogState& gui_watchdog_state(){
+    static GuiWatchdogState ret;
+    return ret;
+}
+
+//  Created on the GUI thread, so the timer belongs to it, and leaked on purpose: the
+//  watcher outlives the dialog.
+QTimer* gui_watchdog_timer(){
+    static QTimer* ret = []{
+        QTimer* timer = new QTimer();
+        timer->setInterval(250);
+        QObject::connect(timer, &QTimer::timeout, [timer]{
+            GuiWatchdogState& state = gui_watchdog_state();
+            int64_t now = monotonic_us();
+            state.last_gui_tick_us.store(now);
+            int64_t until = state.watch_until_us.load();
+            if (until != 0 && now > until){
+                timer->stop();
+            }
+        });
+        return timer;
+    }();
+    return ret;
+}
+
+void start_gui_watchdog(){
+    GuiWatchdogState& state = gui_watchdog_state();
+    state.watch_until_us.store(0);
+    state.last_gui_tick_us.store(monotonic_us());
+    gui_watchdog_timer()->start();
+
+    static std::atomic<bool> watcher_running{false};
+    if (watcher_running.exchange(true)){
+        return;
+    }
+
+    //  Detached on purpose and never joined: on Qt 6.9+ Windows a join can hang when a
+    //  thread ends, and this probe must not be able to cause the hang it watches for.
+    //  `watcher_running` is a static: the thread reaches it without capturing it.
+    std::thread watcher([&state]{
+        bool stalled = false;
+        int64_t stalled_since_us = 0;
+        while (true){
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            int64_t now = monotonic_us();
+            int64_t last_tick = state.last_gui_tick_us.load();
+            int64_t gap = now - last_tick;
+            if (!stalled && gap > 2000000){
+                stalled = true;
+                stalled_since_us = last_tick;
+                std::cout << "[DEBUG-dlgD] GUI stalled " << (gap / 1000) << " ms" << std::endl;
+            }else if (stalled && gap < 1000000){
+                stalled = false;
+                std::cout << "[DEBUG-dlgD] GUI resumed, stalled "
+                          << ((now - stalled_since_us) / 1000) << " ms" << std::endl;
+            }
+            int64_t until = state.watch_until_us.load();
+            if (until != 0 && now > until){
+                std::cout << "[DEBUG-dlgD] GUI watchdog done, stalled = "
+                          << stalled << std::endl;
+                watcher_running.store(false);
+                return;
+            }
+        }
+    });
+    watcher.detach();
+}
+
+void extend_gui_watchdog(int seconds){
+    GuiWatchdogState& state = gui_watchdog_state();
+    state.watch_until_us.store(monotonic_us() + static_cast<int64_t>(seconds) * 1000000);
+}
+
+
 //  The "Set Default Console..." dialog. The console widget needs a live session,
 //  so the dialog owns a console of its own for as long as it is open: the same
 //  pickers the user sees in a program's own panel, over nothing that is running.
@@ -44,6 +165,8 @@ public:
 {
         setWindowTitle("Set Default Console");
         std::cout << "[DEBUG-dlgB] DefaultConsoleDialog constructed" << std::endl;
+        //  Debug probe for #41, not for merge: watch the GUI thread from now on.
+        start_gui_watchdog();
 
         m_system_option.load_json(current);
 
@@ -89,6 +212,11 @@ protected:
     }
     void hideEvent(QHideEvent* event) override{
         std::cout << "[DEBUG-dlgC] hideEvent" << std::endl;
+        //  Debug probe for #41, not for merge: which thread hid the dialog, and who.
+        std::cout << "[DEBUG-dlgD] hideEvent spontaneous = " << event->spontaneous()
+                  << " thread = " << std::this_thread::get_id()
+                  << " gui_thread = " << on_gui_thread() << std::endl;
+        std::cout << "[DEBUG-dlgD] hideEvent stack:\n" << current_stacktrace() << std::endl;
         QDialog::hideEvent(event);
     }
     void keyPressEvent(QKeyEvent* event) override{
@@ -101,6 +229,20 @@ protected:
     }
 
 public:
+    //  Debug probe for #41, not for merge: catches a direct hide()/setVisible(false)
+    //  even if hideEvent's stack is unclear. Logged before the base call, which may
+    //  never return.
+    void setVisible(bool visible) override{
+        if (!visible){
+            std::cout << "[DEBUG-dlgD] setVisible(false) thread = "
+                      << std::this_thread::get_id()
+                      << " gui_thread = " << on_gui_thread() << std::endl;
+            std::cout << "[DEBUG-dlgD] setVisible(false) stack:\n"
+                      << current_stacktrace() << std::endl;
+        }
+        QDialog::setVisible(visible);
+    }
+
     //  The controller, the capture card and the audio input that are chosen, and nothing else.
     JsonObject chosen_devices() const{
         return AgentServer::console_setup_devices(m_system_option.to_json());
@@ -286,6 +428,9 @@ void AgentServiceSettingsOption::on_press(ButtonCell& button){
         std::cout << "[DEBUG-dlgC] on_press: before choose_default_console" << std::endl;
         choose_default_console();
         std::cout << "[DEBUG-dlgC] on_press: choose_default_console returned" << std::endl;
+        //  Debug probe for #41, not for merge: keep watching the GUI thread for 30 s
+        //  after the dialog is gone. The freeze shows up in here.
+        extend_gui_watchdog(30);
         return;
     }
     if (&button == &clear_default_console){

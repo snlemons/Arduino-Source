@@ -4,8 +4,13 @@
  *
  */
 
+#include <chrono>
+#include <iostream>
+#include <thread>
+#include <QApplication>
 #include <QCamera>
 #include <QPainter>
+#include <QThread>
 #include <QVideoSink>
 #include "Common/Qt/Redispatch.h"
 #include "VideoFrameQt.h"
@@ -183,6 +188,18 @@ CameraVideoDisplay::CameraVideoDisplay(QWidget* parent, CameraVideoSource& sourc
     source.add_source_frame_listener(*this);
 }
 void CameraVideoDisplay::on_frame(std::shared_ptr<const VideoFrame> frame){
+    //  Debug probe for #41, not for merge: this runs on the camera thread, so update()
+    //  below is a QWidget call from off the GUI thread. First frame of each display only.
+    if (!m_logged_first){
+        m_logged_first = true;
+        int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()
+        ).count();
+        std::cout << "[DEBUG-dlgD] first frame at " << now_us
+                  << " us (steady clock), thread = " << std::this_thread::get_id()
+                  << " gui_thread = " << (QThread::currentThread() == qApp->thread())
+                  << std::endl;
+    }
     m_last_frame = frame;
     this->update();
 }
