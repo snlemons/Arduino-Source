@@ -1646,9 +1646,9 @@ std::string display_name_of(const json& locations, const std::string& slug){
 
 //  list_locations returns every travel spot once, in the fast travel menu's
 //  order, with English names: without the hyperspace entry point, and with
-//  one wild-zone-20 (PA's database has it twice), as the research bridge's
-//  test fixture (AgentIntegrations/ResearchBridge/tests/fixtures/locations.json)
-//  has them. agent_mcp_client_check.py compares the slugs with that fixture.
+//  one wild-zone-20 (PA's database has it twice), so each slug names one
+//  spot a client can pick. AgentServer_TestLocations.json holds the full
+//  expected list; agent_mcp_client_check.py compares the slugs with it.
 void test_list_locations(Logger& logger, ThreadPool& thread_pool){
     AgentServiceFixture fixture(logger, thread_pool);
     McpTestClient client = fixture.make_client();
