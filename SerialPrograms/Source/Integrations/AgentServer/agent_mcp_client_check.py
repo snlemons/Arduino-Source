@@ -9,10 +9,9 @@ connects to it with the `mcp` package's Streamable HTTP client, and checks:
     a running program or stopping a stopped one,
   - get_options and set_options: round trip, a partial update, and rejected
     updates (invalid value, unknown name) that change nothing,
-  - list_locations: its exact shape, the same slugs in the same order as the
-    research bridge's test fixture, and (if the bridge's own Python package
-    can be imported) that the bridge accepts it; then the Fast Travel To
-    program's destination takes a listed slug and rejects an unknown one,
+  - list_locations: its exact shape and the same slugs in the same order as
+    agent_list_locations_expected.json; then the Fast Travel To program's
+    destination takes a listed slug and rejects an unknown one,
   - screenshot (a PNG image block) and a short press_buttons, and that
     press_buttons is refused while the program runs,
   - two tool calls at once,
@@ -47,9 +46,7 @@ import mcp.types as types
 READY_PREFIX = "AGENT_TEST_SERVER_READY"
 READY_TIMEOUT_S = 120
 
-REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", ".."))
-RESEARCH_BRIDGE_DIR = os.path.join(REPO_ROOT, "AgentIntegrations", "ResearchBridge")
-RESEARCH_BRIDGE_LOCATIONS = os.path.join(RESEARCH_BRIDGE_DIR, "tests", "fixtures", "locations.json")
+EXPECTED_LOCATIONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agent_list_locations_expected.json")
 FAST_TRAVEL_TO = "PokemonLZA:FastTravelTo"
 
 
@@ -224,7 +221,7 @@ async def check_options(session):
 
 
 async def check_locations(session):
-    """Returns a note on whether the research bridge's parser was run."""
+    """Returns a short note on what was checked."""
     result = await session.call_tool("list_locations", {})
     check(not result.is_error, "list_locations failed: " + text_of(result))
     structured = result.structured_content
@@ -234,24 +231,11 @@ async def check_locations(session):
     for location in locations:
         check(isinstance(location, dict) and set(location) == {"slug", "display_name"}, "list_locations: wrong entry: " + repr(location))
 
-    with open(RESEARCH_BRIDGE_LOCATIONS, encoding="utf-8") as file:
+    with open(EXPECTED_LOCATIONS, encoding="utf-8") as file:
         fixture = json.load(file)
     expected = [location["slug"] for location in fixture["locations"]]
     slugs = [location["slug"] for location in locations]
-    check(slugs == expected, "list_locations: the slugs differ from the research bridge's fixture:\n  got      " + repr(slugs) + "\n  expected " + repr(expected))
-
-    try:
-        sys.path.insert(0, RESEARCH_BRIDGE_DIR)
-        from research_bridge.locations import parse_location_list
-    except ImportError as e:
-        bridge_note = "research bridge parser not run (" + str(e) + ")"
-    else:
-        try:
-            parsed = parse_location_list(structured)
-        except Exception as e:
-            raise CheckFailed("the research bridge rejects list_locations: " + str(e))
-        check(list(parsed) == slugs, "the research bridge read the list differently: " + repr(parsed))
-        bridge_note = "the research bridge accepts it"
+    check(slugs == expected, "list_locations: the slugs differ from agent_list_locations_expected.json:\n  got      " + repr(slugs) + "\n  expected " + repr(expected))
 
     await call_ok(session, "open_program", {"identifier": FAST_TRAVEL_TO})
     changed = await call_ok(session, "set_options", {"options": {"DESTINATION": slugs[1]}})
@@ -259,7 +243,7 @@ async def check_locations(session):
     await check_tool_error(session, "set_options", {"options": {"DESTINATION": "no-such-spot"}}, "option 'DESTINATION'")
     options = await get_options(session)
     check(options["DESTINATION"] == slugs[1], "a rejected destination changed the options: " + repr(options))
-    return str(len(locations)) + " travel spots, " + bridge_note
+    return str(len(locations)) + " travel spots"
 
 
 async def check_screenshot_and_inputs(session):

@@ -21,8 +21,6 @@ controller hardware, computer vision, OCR, and machine learning.
 - `3rdParty/`, `3rdParty-Core/` — vendored dependencies (compiled as external includes; MSVC
   builds use `/external:W0`).
 - `CodingAgentContext/` — agent-facing notes on writing new automation programs.
-- `AgentIntegrations/` — external agent integrations that run outside the app (e.g. the
-  research bridge in `AgentIntegrations/ResearchBridge`).
 - Test images/fixtures live in a **separate repo**: `PokemonAutomation/CommandLineTests`.
   At test time it is checked out next to the program; `GlobalAutoPaths` detects the
   `CommandLineTests/` (or `UnitTestResources/`) folder and loads test files relative to it.
