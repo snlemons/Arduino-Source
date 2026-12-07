@@ -9,6 +9,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QLabel>
+#include <QQuickWidget>
 #include <QVBoxLayout>
 #include "Common/Cpp/Json/JsonObject.h"
 #include "Common/Cpp/Options/ConfigOption.h"
@@ -38,6 +39,14 @@ public:
         , m_system(m_system_option, true, 0)
 {
         setWindowTitle("Set Default Console");
+
+        //  Adding the first QQuickWidget to a window that is already shown makes Qt recreate
+        //  the window for RHI composition, and that recreate destroys the native window and
+        //  so closes this modal dialog (#41). A QQuickWidget that exists before the window is
+        //  created makes the window come up RHI-ready, so the console widget's video preview
+        //  no longer triggers it. Visible and 1x1, so no scan at creation time can skip it.
+        QQuickWidget* rhi_placeholder = new QQuickWidget(this);
+        rhi_placeholder->setFixedSize(1, 1);
 
         m_system_option.load_json(current);
 
