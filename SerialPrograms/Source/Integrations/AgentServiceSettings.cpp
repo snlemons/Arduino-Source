@@ -48,7 +48,9 @@ public:
         QQuickWidget* rhi_placeholder = new QQuickWidget(this);
         rhi_placeholder->setFixedSize(1, 1);
 
-        m_system_option.load_json(current);
+        //  Through the session, not the option: the session pushes the stored devices
+        //  into its live video, audio and controller sessions, so the dialog opens on them.
+        m_system.load_json(current);
 
         QVBoxLayout* layout = new QVBoxLayout(this);
         m_widget = std::make_unique<GameConsole::ConsoleSystemWidget>(*this, m_system);
